@@ -44,13 +44,13 @@ class DoctorAvailabilityService
 
             // Defaults per appointment type
             return match ($typeEnum) {
-                AppointmentType::Procedure => 45,
+                AppointmentType::Procedure => 30,
                 AppointmentType::NewRegistration => 30,
-                AppointmentType::ReviewConsultation => 15,
+                AppointmentType::ReviewConsultation => 30,
             };
         }
 
-        return (int) ($doctor->default_appointment_duration ?: 15);
+        return (int) ($doctor->default_appointment_duration ?: 30);
     }
 
     /**

@@ -12,7 +12,7 @@ enum AppointmentType: string
     {
         return match ($this) {
             self::NewRegistration => 'New Registration',
-            self::ReviewConsultation => 'Review Consultation',
+            self::ReviewConsultation => 'Consultation',
             self::Procedure => 'Procedure',
         };
     }

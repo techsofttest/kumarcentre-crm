@@ -769,6 +769,8 @@ class PhysiotherapistController extends Controller
                 'physiotherapist_name' => $s->physiotherapist?->name,
                 'status' => $s->status->value,
                 'charge_amount' => (float) ($s->charge_amount ?? 0),
+                'session_remark' => $s->progress_remarks ?: ($s->treatment_performed ?: $s->additional_notes),
+                'patient_response' => $s->patient_response,
             ]),
         ]);
     }
