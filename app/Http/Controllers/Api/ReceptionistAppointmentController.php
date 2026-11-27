@@ -327,7 +327,8 @@ class ReceptionistAppointmentController extends Controller
             ->when($isSqlite, function ($q) use ($normalizedInput) {
                 $q->where('mobile_number', 'LIKE', "%{$normalizedInput}");
             }, function ($q) use ($normalizedInput) {
-                $q->whereRaw("REGEXP_REPLACE(mobile_number, '[^0-9]', '') = ?", [$normalizedInput]);
+                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+                $q->whereRaw("{$cleanMobile} = ?", [$normalizedInput]);
             })
             ->first();
 
