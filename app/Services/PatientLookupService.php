@@ -84,17 +84,13 @@ class PatientLookupService
             return new Collection;
         }
 
-        $isSqlite = DB::connection()->getDriverName() === 'sqlite';
-
         return Patient::query()
-            ->where(function ($q) use ($digits, $isSqlite) {
-                if ($isSqlite) {
-                    $q->where('mobile_number', 'LIKE', "%{$digits}%")
-                        ->orWhere('alternate_contact_number', 'LIKE', "%{$digits}%");
-                } else {
-                    $q->whereRaw("REGEXP_REPLACE(mobile_number, '[^0-9]', '') LIKE ?", ["%{$digits}%"])
-                        ->orWhereRaw("REGEXP_REPLACE(COALESCE(alternate_contact_number, ''), '[^0-9]', '') LIKE ?", ["%{$digits}%"]);
-                }
+            ->where(function ($q) use ($digits) {
+                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+                $cleanAlt = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(alternate_contact_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+
+                $q->whereRaw("{$cleanMobile} LIKE ?", ["%{$digits}%"])
+                    ->orWhereRaw("{$cleanAlt} LIKE ?", ["%{$digits}%"]);
             })
             ->limit(10)
             ->get();
