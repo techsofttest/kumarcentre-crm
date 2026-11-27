@@ -59,8 +59,9 @@ class PatientLookupService
                     if ($isSqlite) {
                         $q->orWhere('mobile_number', 'LIKE', "%{$normalized}");
                     } else {
+                        $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
                         $q->orWhereRaw(
-                            "RIGHT(REGEXP_REPLACE(mobile_number, '[^0-9]', ''), ?) = ?",
+                            "RIGHT({$cleanMobile}, ?) = ?",
                             [strlen($normalized), $normalized]
                         );
                     }
@@ -147,8 +148,9 @@ class PatientLookupService
             ->when($isSqlite, function ($q) use ($normalized) {
                 $q->where('mobile_number', 'LIKE', "%{$normalized}");
             }, function ($q) use ($normalized) {
+                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
                 $q->whereRaw(
-                    "RIGHT(REGEXP_REPLACE(mobile_number, '[^0-9]', ''), ?) = ?",
+                    "RIGHT({$cleanMobile}, ?) = ?",
                     [strlen($normalized), $normalized]
                 );
             })
