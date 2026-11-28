@@ -69,3 +69,47 @@ test('admin and receptionist can access shared receptionist routes while physiot
     $this->actingAs($receptionist)->getJson('/api/v1/receptionist/appointments')->assertOk();
     $this->actingAs($physio)->getJson('/api/v1/receptionist/appointments')->assertStatus(403);
 });
+
+test('physiotherapist can record payments on assigned referrals but is blocked on unassigned referrals', function () {
+    $physioA = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
+    $physioB = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
+    $patient = Patient::create([
+        'name' => 'Physio Payment Patient',
+        'mobile_number' => '9876500002',
+        'patient_code' => 'PAT-PAY-001',
+    ]);
+
+    $refA = PhysiotherapyReferral::create([
+        'patient_id' => $patient->id,
+        'referral_date' => now()->toDateString(),
+        'status' => PhysioReferralStatus::cases()[0],
+        'treatment_instructions' => 'Physio A Rehab',
+        'assigned_physio_id' => $physioA->id,
+        'treatment_cost' => 3000,
+    ]);
+
+    $refB = PhysiotherapyReferral::create([
+        'patient_id' => $patient->id,
+        'referral_date' => now()->toDateString(),
+        'status' => PhysioReferralStatus::cases()[0],
+        'treatment_instructions' => 'Physio B Rehab',
+        'assigned_physio_id' => $physioB->id,
+        'treatment_cost' => 3000,
+    ]);
+
+    $this->actingAs($physioA)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $refA->id,
+            'amount' => 1000,
+            'payment_method' => 'cash',
+        ])
+        ->assertCreated();
+
+    $this->actingAs($physioA)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $refB->id,
+            'amount' => 1000,
+            'payment_method' => 'cash',
+        ])
+        ->assertStatus(403);
+});

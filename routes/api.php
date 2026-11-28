@@ -101,8 +101,7 @@ Route::prefix('v1')->group(function () {
             Route::post('/referrals/{id}/close', [PhysiotherapistController::class, 'closeReferral']);
             Route::post('/referrals/{id}/cancel', [PhysiotherapistController::class, 'cancelReferral']);
             Route::post('/referrals/{id}/billing-plan', [ReceptionistReferralController::class, 'configureBillingPlan']);
-            Route::post('/payments', [PhysiotherapistController::class, 'recordPayment'])
-                ->middleware('role:admin,receptionist');
+            Route::post('/payments', [PhysiotherapistController::class, 'recordPayment']);
             Route::get('/ledger', [PhysiotherapistController::class, 'ledger']);
             Route::get('/reports', [PhysiotherapistController::class, 'reports']);
 

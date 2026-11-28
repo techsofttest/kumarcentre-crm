@@ -582,10 +582,6 @@ class PhysiotherapistController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        if ($user->isPhysiotherapist()) {
-            abort(403, 'Unauthorized. Physiotherapists cannot record payments.');
-        }
-
         $validated = $request->validate([
             'referral_id' => ['required', 'integer', 'exists:physiotherapy_referrals,id'],
             'amount' => ['required', 'numeric', 'min:1'],
