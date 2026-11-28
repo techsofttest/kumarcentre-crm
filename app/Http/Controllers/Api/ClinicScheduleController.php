@@ -56,57 +56,83 @@ class ClinicScheduleController extends Controller
             'days.*.sessions.*.breaks.*.end_time' => ['required', 'string'],
         ]);
 
-        DB::transaction(function () use ($validated) {
-            foreach ($validated['days'] as $dayData) {
-                $day = ClinicWorkingDay::updateOrCreate(
-                    ['day_of_week' => $dayData['day_of_week']],
-                    ['is_working' => (bool) $dayData['is_working']]
-                );
+        try {
+            DB::transaction(function () use ($validated) {
+                foreach ($validated['days'] as $dayData) {
+                    $day = ClinicWorkingDay::updateOrCreate(
+                        ['day_of_week' => $dayData['day_of_week']],
+                        ['is_working' => (bool) $dayData['is_working']]
+                    );
 
-                // Reset sessions & breaks
-                $day->sessions()->delete();
+                    // Reset sessions & breaks
+                    $day->sessions()->delete();
 
-                if ($dayData['is_working'] && ! empty($dayData['sessions'])) {
-                    $order = 1;
-                    foreach ($dayData['sessions'] as $sessionData) {
-                        $startTime = Carbon::parse($sessionData['start_time'])->format('H:i:s');
-                        $endTime = Carbon::parse($sessionData['end_time'])->format('H:i:s');
+                    if ($dayData['is_working'] && ! empty($dayData['sessions'])) {
+                        $normalizedSessions = [];
+                        foreach ($dayData['sessions'] as $sessionData) {
+                            $startTime = Carbon::parse($sessionData['start_time'])->format('H:i:s');
+                            $endTime = Carbon::parse($sessionData['end_time'])->format('H:i:s');
 
-                        if ($endTime <= $startTime) {
-                            throw new \InvalidArgumentException("Session end time ({$endTime}) must be after start time ({$startTime}).");
+                            if ($endTime <= $startTime) {
+                                throw new \InvalidArgumentException("Session end time ({$endTime}) must be after start time ({$startTime}).");
+                            }
+
+                            $normalizedSessions[] = [
+                                'start_time' => $startTime,
+                                'end_time' => $endTime,
+                                'breaks' => $sessionData['breaks'] ?? [],
+                            ];
                         }
 
-                        $session = ClinicWorkingSession::create([
-                            'clinic_working_day_id' => $day->id,
-                            'start_time' => $startTime,
-                            'end_time' => $endTime,
-                            'sort_order' => $order++,
-                        ]);
+                        usort($normalizedSessions, fn ($a, $b) => strcmp($a['start_time'], $b['start_time']));
 
-                        if (! empty($sessionData['breaks'])) {
-                            foreach ($sessionData['breaks'] as $b) {
-                                $bStart = Carbon::parse($b['start_time'])->format('H:i:s');
-                                $bEnd = Carbon::parse($b['end_time'])->format('H:i:s');
+                        for ($i = 1; $i < count($normalizedSessions); $i++) {
+                            if ($normalizedSessions[$i]['start_time'] < $normalizedSessions[$i - 1]['end_time']) {
+                                throw new \InvalidArgumentException("Sessions ({$normalizedSessions[$i - 1]['start_time']} - {$normalizedSessions[$i - 1]['end_time']}) and ({$normalizedSessions[$i]['start_time']} - {$normalizedSessions[$i]['end_time']}) cannot overlap.");
+                            }
+                        }
 
-                                if ($bEnd <= $bStart) {
-                                    throw new \InvalidArgumentException("Break end time ({$bEnd}) must be after start time ({$bStart}).");
+                        $order = 1;
+                        foreach ($normalizedSessions as $sessionData) {
+                            $startTime = $sessionData['start_time'];
+                            $endTime = $sessionData['end_time'];
+
+                            $session = ClinicWorkingSession::create([
+                                'clinic_working_day_id' => $day->id,
+                                'start_time' => $startTime,
+                                'end_time' => $endTime,
+                                'sort_order' => $order++,
+                            ]);
+
+                            if (! empty($sessionData['breaks'])) {
+                                foreach ($sessionData['breaks'] as $b) {
+                                    $bStart = Carbon::parse($b['start_time'])->format('H:i:s');
+                                    $bEnd = Carbon::parse($b['end_time'])->format('H:i:s');
+
+                                    if ($bEnd <= $bStart) {
+                                        throw new \InvalidArgumentException("Break end time ({$bEnd}) must be after start time ({$bStart}).");
+                                    }
+
+                                    if ($bStart < $startTime || $bEnd > $endTime) {
+                                        throw new \InvalidArgumentException("Break ({$bStart} - {$bEnd}) must be contained within session ({$startTime} - {$endTime}).");
+                                    }
+
+                                    ClinicBreak::create([
+                                        'clinic_working_session_id' => $session->id,
+                                        'start_time' => $bStart,
+                                        'end_time' => $bEnd,
+                                    ]);
                                 }
-
-                                if ($bStart < $startTime || $bEnd > $endTime) {
-                                    throw new \InvalidArgumentException("Break ({$bStart} - {$bEnd}) must be contained within session ({$startTime} - {$endTime}).");
-                                }
-
-                                ClinicBreak::create([
-                                    'clinic_working_session_id' => $session->id,
-                                    'start_time' => $bStart,
-                                    'end_time' => $bEnd,
-                                ]);
                             }
                         }
                     }
                 }
-            }
-        });
+            });
+        } catch (\InvalidArgumentException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 422);
+        }
 
         return response()->json([
             'message' => 'Clinic working schedule updated successfully.',
