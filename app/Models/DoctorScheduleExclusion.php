@@ -22,7 +22,7 @@ class DoctorScheduleExclusion extends Model
     protected function casts(): array
     {
         return [
-            'exclusion_date' => 'date',
+            'exclusion_date' => 'date:Y-m-d',
         ];
     }
 

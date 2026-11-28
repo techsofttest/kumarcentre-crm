@@ -35,7 +35,7 @@ class PhysioAppointment extends Model
     protected function casts(): array
     {
         return [
-            'appointment_date' => 'date',
+            'appointment_date' => 'date:Y-m-d',
             'buffer_minutes' => 'integer',
             'status' => PhysioAppointmentStatus::class,
             'checked_in_at' => 'datetime',

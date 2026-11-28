@@ -41,7 +41,7 @@ class PhysiotherapyReferral extends Model
     protected function casts(): array
     {
         return [
-            'referral_date' => 'date',
+            'referral_date' => 'date:Y-m-d',
             'treatment_cost' => 'decimal:2',
             'status' => PhysioReferralStatus::class,
             'treatment_completed_at' => 'datetime',

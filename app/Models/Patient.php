@@ -30,8 +30,8 @@ class Patient extends Model
      * @var array<string, string>
      */
     protected $casts = [
-        'date_of_birth' => 'date',
-        'registration_date' => 'date',
+        'date_of_birth' => 'date:Y-m-d',
+        'registration_date' => 'date:Y-m-d',
     ];
 
     /**

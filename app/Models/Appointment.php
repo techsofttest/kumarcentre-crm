@@ -52,7 +52,7 @@ class Appointment extends Model
     {
         return [
             'appointment_type' => AppointmentType::class,
-            'appointment_date' => 'date',
+            'appointment_date' => 'date:Y-m-d',
             'status' => AppointmentStatus::class,
             'reminder_response' => ReminderResponse::class,
             'reminder_response_at' => 'datetime',

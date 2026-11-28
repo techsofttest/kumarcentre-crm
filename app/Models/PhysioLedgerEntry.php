@@ -37,7 +37,7 @@ class PhysioLedgerEntry extends Model
         return [
             'transaction_type' => PhysioLedgerTransactionType::class,
             'amount' => 'decimal:2',
-            'transaction_date' => 'date',
+            'transaction_date' => 'date:Y-m-d',
             'payment_method' => PaymentMethod::class,
         ];
     }
