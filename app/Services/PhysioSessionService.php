@@ -34,12 +34,6 @@ class PhysioSessionService
                 ]);
             }
 
-            if ($referral->status === PhysioReferralStatus::AwaitingBilling) {
-                throw ValidationException::withMessages([
-                    'billing_plan' => 'Cannot start a treatment session while the referral is awaiting billing configuration.',
-                ]);
-            }
-
             if ($referral->status === PhysioReferralStatus::Closed || $referral->status === PhysioReferralStatus::Cancelled) {
                 throw ValidationException::withMessages([
                     'referral' => 'Cannot start a session on a closed or cancelled referral.',
@@ -68,8 +62,8 @@ class PhysioSessionService
                 'status' => PhysioSessionStatus::InProgress,
             ]);
 
-            // Update referral status to InProgress if it was New or Pending
-            if (in_array($referral->status, [PhysioReferralStatus::New, PhysioReferralStatus::Pending], true)) {
+            // Update referral status to InProgress if it was New, Pending, or AwaitingBilling
+            if (in_array($referral->status, [PhysioReferralStatus::New, PhysioReferralStatus::Pending, PhysioReferralStatus::AwaitingBilling], true)) {
                 $referral->update(['status' => PhysioReferralStatus::InProgress]);
             }
 

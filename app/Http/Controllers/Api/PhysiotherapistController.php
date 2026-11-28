@@ -71,6 +71,7 @@ class PhysiotherapistController extends Controller
         $newReferralsCount = (clone $referralQuery)->whereIn('status', [
             PhysioReferralStatus::New->value,
             PhysioReferralStatus::Pending->value,
+            PhysioReferralStatus::AwaitingBilling->value,
         ])->count();
         $undergoingTreatmentCount = (clone $referralQuery)->where('status', PhysioReferralStatus::InProgress->value)->count();
         $completedSessionsCount = PhysioSession::where('status', PhysioSessionStatus::Completed->value)
@@ -135,7 +136,11 @@ class PhysiotherapistController extends Controller
         }
 
         if ($filterStatus === 'new') {
-            $patientsQuery->whereIn('status', [PhysioReferralStatus::New->value, PhysioReferralStatus::Pending->value]);
+            $patientsQuery->whereIn('status', [
+                PhysioReferralStatus::New->value,
+                PhysioReferralStatus::Pending->value,
+                PhysioReferralStatus::AwaitingBilling->value,
+            ]);
         } elseif ($filterStatus === 'in_progress') {
             $patientsQuery->where('status', PhysioReferralStatus::InProgress->value);
         } elseif ($filterStatus === 'treatment_completed') {

@@ -123,9 +123,9 @@ class PhysioAppointmentController extends Controller
             ], 422);
         }
 
-        if (! $referral->billingPlan) {
+        if ($referral->treatment_cost === null && ! $referral->billingPlan) {
             return response()->json([
-                'message' => 'Please configure a billing arrangement for this referral before booking an appointment.',
+                'message' => 'Please configure a treatment cost or billing arrangement for this referral before booking an appointment.',
             ], 422);
         }
 

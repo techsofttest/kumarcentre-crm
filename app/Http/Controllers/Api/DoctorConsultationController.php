@@ -342,7 +342,7 @@ class DoctorConsultationController extends Controller
                 'completed_at' => now(),
             ]);
 
-            // If outcome is referred_to_physio, create physiotherapy referral record (awaiting billing configuration)
+            // If outcome is referred_to_physio, create physiotherapy referral record ready for treatment
             if ($validated['outcome'] === 'referred_to_physio') {
                 $treatmentCost = isset($validated['treatment_cost']) ? round((float) $validated['treatment_cost'], 2) : null;
 
@@ -358,7 +358,7 @@ class DoctorConsultationController extends Controller
                         'clinical_remarks' => $validated['remarks'],
                         'treatment_instructions' => $validated['treatment_instructions'],
                         'treatment_cost' => $treatmentCost,
-                        'status' => PhysioReferralStatus::AwaitingBilling->value,
+                        'status' => PhysioReferralStatus::New->value,
                         'created_by' => $request->user()?->id,
                     ]
                 );

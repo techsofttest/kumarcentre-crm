@@ -49,34 +49,29 @@ it('completes end-to-end physiotherapy appointment scheduling and billing workfl
     $referral = PhysiotherapyReferral::where('appointment_id', $docAppt->id)->firstOrFail();
     expect($referral->referral_number)->not->toBeNull();
     expect($referral->assigned_physio_id)->toBe($physio->id);
-    expect($referral->status->value)->toBe('awaiting_billing');
-    expect($referral->billingPlan)->toBeNull();
+    expect($referral->status->value)->toBe('new');
+    expect((float) $referral->treatment_cost)->toBe(5000.0);
 
     // Pick next Monday (always a working day, not Sunday)
     $nextMonday = Carbon::now()->next(Carbon::MONDAY)->toDateString();
 
-    // 2. Booking without billing plan is rejected
+    // 2. Referral without treatment cost and without billing plan is rejected
+    $unpricedReferral = PhysiotherapyReferral::create([
+        'referral_number' => 'PR-2026-9999',
+        'patient_id' => $patient->id,
+        'assigned_physio_id' => $physio->id,
+        'treatment_instructions' => 'Unpriced test',
+        'treatment_cost' => null,
+        'status' => 'new',
+    ]);
+
     $this->actingAs($receptionist)
         ->postJson('/api/v1/receptionist/physio-appointments', [
-            'referral_id' => $referral->id,
+            'referral_id' => $unpricedReferral->id,
             'appointment_date' => $nextMonday,
             'start_time' => '09:00',
         ])
         ->assertStatus(422);
-
-    // 3. Receptionist assigns physio & configures per-session billing (₹500)
-    $this->actingAs($receptionist)
-        ->patchJson("/api/v1/receptionist/referrals/{$referral->id}/assign", [
-            'assigned_physio_id' => $physio->id,
-        ])
-        ->assertOk();
-
-    $this->actingAs($receptionist)
-        ->postJson("/api/v1/receptionist/referrals/{$referral->id}/billing-plan", [
-            'billing_type' => 'per_session',
-            'session_charge' => 500,
-        ])
-        ->assertOk();
 
     // 4. Slots follow 30m + 10m buffer = 40m interval (09:00, 09:40, 10:20...)
     $slotsRes = $this->actingAs($receptionist)
