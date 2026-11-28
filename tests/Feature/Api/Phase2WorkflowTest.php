@@ -38,8 +38,8 @@ test('receptionist checkIn stores null reason instead of user id in status histo
         'doctor_id' => $doctor->id,
         'appointment_type' => AppointmentType::NewRegistration,
         'appointment_date' => today()->toDateString(),
-        'start_time' => '10:00:00',
-        'end_time' => '10:20:00',
+        'start_time' => now()->addHour()->format('H:i:s'),
+        'end_time' => now()->addHour()->addMinutes(20)->format('H:i:s'),
         'status' => AppointmentStatus::Confirmed,
         'reminder_response' => ReminderResponse::NotApplicable,
     ]);

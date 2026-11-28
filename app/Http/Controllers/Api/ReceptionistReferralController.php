@@ -107,7 +107,12 @@ class ReceptionistReferralController extends Controller
             });
         }
 
-        if ($status) {
+        if ($status === 'completed') {
+            $query->whereIn('status', [
+                PhysioReferralStatus::TreatmentCompleted->value,
+                PhysioReferralStatus::Closed->value,
+            ]);
+        } elseif ($status) {
             $query->where('status', $status);
         }
 

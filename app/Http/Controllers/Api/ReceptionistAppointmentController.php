@@ -11,8 +11,8 @@ use App\Models\Doctor;
 use App\Models\Patient;
 use App\Models\User;
 use App\Services\AppointmentAvailabilityService;
+use App\Services\AppointmentCheckInService;
 use App\Services\AppointmentService;
-use App\Services\AppointmentStatusService;
 use App\Services\DoctorScheduleService;
 use App\Services\PatientLookupService;
 use App\Services\PatientService;
@@ -29,7 +29,8 @@ class ReceptionistAppointmentController extends Controller
         private readonly PatientLookupService $patientLookupService,
         private readonly PatientService $patientService,
         private readonly DoctorScheduleService $doctorScheduleService,
-        private readonly AppointmentAvailabilityService $availabilityService
+        private readonly AppointmentAvailabilityService $availabilityService,
+        private readonly AppointmentCheckInService $checkInService
     ) {}
 
     /**
@@ -42,20 +43,39 @@ class ReceptionistAppointmentController extends Controller
         $date = $request->query('date');
         $doctorId = $request->query('doctor_id');
 
+        $tz = config('app.timezone', 'Asia/Kolkata');
+        $today = Carbon::now($tz)->toDateString();
+
         $query = Appointment::with([
             'patient:id,name,mobile_number,alternate_contact_number,file_number',
             'doctor:id,name',
             'assignedPhysiotherapist:id,name',
-            'consultation:id,appointment_id,remarks,outcome',
+            'consultation:id,appointment_id,remarks,outcome,completed_at',
             'physiotherapyReferrals:id,appointment_id',
         ])->latest('appointment_date');
+
+        $noShowFilter = function ($q) use ($today) {
+            $q->where('status', AppointmentStatus::NoShow->value)
+                ->orWhere(function ($dyn) use ($today) {
+                    $dyn->whereDate('appointment_date', '<', $today)
+                        ->where('status', AppointmentStatus::Confirmed->value)
+                        ->whereNull('checked_in_at')
+                        ->whereNull('consultation_completed_at')
+                        ->whereDoesntHave('consultation', fn ($cq) => $cq->whereNotNull('completed_at'));
+                });
+        };
 
         // Apply Tab Filter
         match ($tab) {
             'pending' => $query->where('status', AppointmentStatus::PendingConfirmation->value),
-            'confirmed' => $query->where('status', AppointmentStatus::Confirmed->value),
-            'today' => $query->whereDate('appointment_date', today()),
-            'upcoming' => $query->whereDate('appointment_date', '>', today())->where('status', AppointmentStatus::Confirmed->value),
+            'confirmed' => $query->where('status', AppointmentStatus::Confirmed->value)
+                ->whereDate('appointment_date', '>=', $today),
+            'awaiting_check_in' => $query->whereDate('appointment_date', $today)
+                ->where('status', AppointmentStatus::Confirmed->value)
+                ->whereNull('checked_in_at'),
+            'no_show' => $query->where($noShowFilter),
+            'today' => $query->whereDate('appointment_date', $today),
+            'upcoming' => $query->whereDate('appointment_date', '>', $today)->where('status', AppointmentStatus::Confirmed->value),
             'cancelled' => $query->whereIn('status', [AppointmentStatus::Cancelled->value, AppointmentStatus::Rejected->value]),
             'awaiting_reminder' => $query->where('reminder_response', ReminderResponse::AwaitingResponse->value),
             'declined_reminder' => $query->where('reminder_response', ReminderResponse::No->value),
@@ -93,10 +113,18 @@ class ReceptionistAppointmentController extends Controller
             ->get(['id', 'name', 'email']);
 
         return response()->json([
-            'data' => collect($appointments->items())->map(fn ($apt) => array_merge($apt->toArray(), [
-                'doctor_remarks' => $apt->consultation?->remarks,
-                'is_referred_to_physio' => $apt->physiotherapyReferrals->isNotEmpty() || $apt->consultation?->outcome === 'referred_to_physio',
-            ]))->values(),
+            'data' => collect($appointments->items())->map(function (Appointment $apt) {
+                $isNoShow = $this->checkInService->isDynamicNoShow($apt) || $apt->status === AppointmentStatus::NoShow;
+
+                return array_merge($apt->toArray(), [
+                    'is_no_show' => $isNoShow,
+                    'display_status' => $isNoShow ? AppointmentStatus::NoShow->value : $apt->status->value,
+                    'status_label' => $isNoShow ? AppointmentStatus::NoShow->label() : $apt->status->label(),
+                    'doctor_remarks' => $apt->consultation?->remarks,
+                    'is_referred_to_physio' => $apt->physiotherapyReferrals->isNotEmpty() || $apt->consultation?->outcome === 'referred_to_physio',
+                    'check_in_eligibility' => $this->checkInService->validateEligibility($apt),
+                ]);
+            })->values(),
             'physiotherapists' => $physiotherapists,
             'meta' => [
                 'current_page' => $appointments->currentPage(),
@@ -106,9 +134,16 @@ class ReceptionistAppointmentController extends Controller
             ],
             'counts' => [
                 'pending' => Appointment::where('status', AppointmentStatus::PendingConfirmation->value)->count(),
-                'confirmed' => Appointment::where('status', AppointmentStatus::Confirmed->value)->count(),
-                'today' => Appointment::whereDate('appointment_date', today())->count(),
-                'upcoming' => Appointment::whereDate('appointment_date', '>', today())->where('status', AppointmentStatus::Confirmed->value)->count(),
+                'confirmed' => Appointment::where('status', AppointmentStatus::Confirmed->value)
+                    ->whereDate('appointment_date', '>=', $today)
+                    ->count(),
+                'awaiting_check_in' => Appointment::whereDate('appointment_date', $today)
+                    ->where('status', AppointmentStatus::Confirmed->value)
+                    ->whereNull('checked_in_at')
+                    ->count(),
+                'no_show' => Appointment::where($noShowFilter)->count(),
+                'today' => Appointment::whereDate('appointment_date', $today)->count(),
+                'upcoming' => Appointment::whereDate('appointment_date', '>', $today)->where('status', AppointmentStatus::Confirmed->value)->count(),
                 'cancelled' => Appointment::whereIn('status', [AppointmentStatus::Cancelled->value, AppointmentStatus::Rejected->value])->count(),
                 'awaiting_reminder' => Appointment::where('reminder_response', ReminderResponse::AwaitingResponse->value)->count(),
                 'declined_reminder' => Appointment::where('reminder_response', ReminderResponse::No->value)->count(),
@@ -137,40 +172,52 @@ class ReceptionistAppointmentController extends Controller
     }
 
     /**
+     * Validate check-in eligibility for an appointment using server timezone.
+     */
+    public function checkInEligibility(int $id): JsonResponse
+    {
+        $appointment = Appointment::findOrFail($id);
+
+        return response()->json($this->checkInService->validateEligibility($appointment));
+    }
+
+    /**
      * Check in patient upon arrival on appointment date.
      */
     public function checkIn(Request $request, int $id): JsonResponse
     {
-        $appointment = Appointment::findOrFail($id);
-
-        if ($appointment->status !== AppointmentStatus::Confirmed) {
-            return response()->json([
-                'message' => 'Only confirmed appointments can be checked in.',
-            ], 422);
-        }
-
-        if (! $appointment->appointment_date->isToday()) {
-            return response()->json([
-                'message' => 'Patients can only be checked in on the scheduled appointment date.',
-            ], 422);
-        }
-
-        app(AppointmentStatusService::class)->transition(
-            $appointment,
-            AppointmentStatus::CheckedIn,
-            null
-        );
-
-        $appointment->update([
-            'checked_in_at' => now(),
-            'checked_in_by' => $request->user()?->id,
+        $validated = $request->validate([
+            'confirm_late' => ['nullable', 'boolean'],
+            'check_in_remarks' => ['nullable', 'string', 'max:500'],
         ]);
 
+        $result = $this->checkInService->checkIn(
+            $id,
+            $request->user(),
+            (bool) ($validated['confirm_late'] ?? false),
+            $validated['check_in_remarks'] ?? null
+        );
+
+        if ($result['requires_confirmation']) {
+            return response()->json([
+                'requires_confirmation' => true,
+                'check_in_type' => $result['check_in_type'],
+                'warning_message' => $result['warning_message'],
+                'appointment' => $result['appointment'],
+                'status' => $result['appointment']->status->value,
+                'status_label' => $result['appointment']->status->label(),
+            ]);
+        }
+
+        $checkedIn = $result['appointment'];
+
         return response()->json([
+            'requires_confirmation' => false,
+            'check_in_type' => $result['check_in_type'],
             'message' => 'Patient successfully checked in and added to Doctor waiting queue.',
-            'appointment' => $appointment->fresh(),
-            'status' => $appointment->fresh()->status->value,
-            'status_label' => $appointment->fresh()->status->label(),
+            'appointment' => $checkedIn,
+            'status' => $checkedIn->status->value,
+            'status_label' => $checkedIn->status->label(),
         ]);
     }
 

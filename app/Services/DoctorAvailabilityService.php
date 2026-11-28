@@ -44,13 +44,13 @@ class DoctorAvailabilityService
 
             // Defaults per appointment type
             return match ($typeEnum) {
-                AppointmentType::Procedure => 30,
-                AppointmentType::NewRegistration => 30,
-                AppointmentType::ReviewConsultation => 30,
+                AppointmentType::Procedure => 15,
+                AppointmentType::NewRegistration => 15,
+                AppointmentType::ReviewConsultation => 15,
             };
         }
 
-        return (int) ($doctor->default_appointment_duration ?: 30);
+        return (int) ($doctor->default_appointment_duration ?: 15);
     }
 
     /**
@@ -290,6 +290,11 @@ class DoctorAvailabilityService
             return ['valid' => false, 'reason' => 'End time must be after start time.'];
         }
 
+        $slotStartDateTime = Carbon::parse($date->toDateString().' '.$startTime);
+        if ($slotStartDateTime->lt(now())) {
+            return ['valid' => false, 'reason' => 'Appointments cannot be scheduled before the current date and time.'];
+        }
+
         if (! $this->isDoctorAvailableDuring($doctor, $date, $startTime, $endTime)) {
             return ['valid' => false, 'reason' => 'The selected time is outside clinic working hours, falls on a break, or is blocked by a schedule exclusion.'];
         }
@@ -311,6 +316,10 @@ class DoctorAvailabilityService
         Carbon $date,
         string|AppointmentType|null $appointmentType = null
     ): array {
+        if ($date->lt(today())) {
+            return [];
+        }
+
         $periods = $this->getWorkingPeriodsForDate($doctor, $date);
 
         if ($periods->isEmpty()) {
@@ -338,7 +347,9 @@ class DoctorAvailabilityService
                     }
                 }
 
-                if (! $inBreak) {
+                $isPast = $date->isToday() && $current->lt(now());
+
+                if (! $inBreak && ! $isPast) {
                     $isAvailable = $this->isSlotAvailable(
                         $doctor,
                         $date,

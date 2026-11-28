@@ -50,6 +50,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/appointments', [ReceptionistAppointmentController::class, 'index']);
             Route::post('/appointments', [ReceptionistAppointmentController::class, 'store']);
             Route::patch('/appointments/{id}/confirm', [ReceptionistAppointmentController::class, 'confirm']);
+            Route::get('/appointments/{id}/check-in-eligibility', [ReceptionistAppointmentController::class, 'checkInEligibility']);
             Route::post('/appointments/{id}/check-in', [ReceptionistAppointmentController::class, 'checkIn']);
             Route::patch('/appointments/{id}/reject', [ReceptionistAppointmentController::class, 'reject']);
             Route::post('/appointments/{id}/cancel', [ReceptionistAppointmentController::class, 'cancel']);
@@ -93,8 +94,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/appointments', [PhysioAppointmentController::class, 'index']);
             Route::post('/appointments/{id}/start-treatment', [PhysioAppointmentController::class, 'startTreatment']);
             Route::get('/referrals/{id}', [PhysiotherapistController::class, 'showReferral']);
-            Route::post('/referrals/{id}/start-session', [PhysiotherapistController::class, 'startSession'])
-                ->middleware('role:physiotherapist');
+            Route::post('/referrals/{id}/start-session', [PhysiotherapistController::class, 'startSession']);
             Route::post('/treatment-sessions/{sessionId}/complete', [PhysiotherapistController::class, 'completeTreatmentSession']);
             Route::post('/treatment-sessions/{sessionId}/cancel', [PhysiotherapistController::class, 'cancelTreatmentSession']);
             Route::post('/referrals/{id}/complete-treatment', [PhysiotherapistController::class, 'completeTreatment']);
@@ -112,7 +112,7 @@ Route::prefix('v1')->group(function () {
         });
 
         // Physiotherapy Check-in & Session Start
-        Route::prefix('physio-admin')->middleware('role:physiotherapist')->group(function () {
+        Route::prefix('physio-admin')->middleware('role:admin,receptionist,physiotherapist')->group(function () {
             Route::get('/queue', [PhysioAdminController::class, 'queue']);
             Route::post('/referrals/{referralId}/check-in', [PhysioAdminController::class, 'checkIn']);
             Route::post('/visits/{visitId}/start-session', [PhysioAdminController::class, 'startSession']);

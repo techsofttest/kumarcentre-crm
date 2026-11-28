@@ -38,6 +38,8 @@ class Appointment extends Model
         'confirmed_at',
         'checked_in_by',
         'checked_in_at',
+        'check_in_type',
+        'check_in_remarks',
         'consultation_started_at',
         'consultation_completed_at',
         'cancelled_by',

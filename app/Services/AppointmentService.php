@@ -190,7 +190,7 @@ class AppointmentService
     public function reschedule(Appointment $appointment, array $data): Appointment
     {
         return DB::transaction(function () use ($appointment, $data) {
-            if (! in_array($appointment->status, [AppointmentStatus::PendingConfirmation, AppointmentStatus::Confirmed], true)) {
+            if (! in_array($appointment->status, [AppointmentStatus::PendingConfirmation, AppointmentStatus::Confirmed, AppointmentStatus::NoShow], true)) {
                 throw new \RuntimeException("Appointments with status '{$appointment->status->value}' cannot be rescheduled.");
             }
 
@@ -217,7 +217,9 @@ class AppointmentService
             $previousDate = $appointment->appointment_date->toDateString();
             $previousStart = $appointment->start_time;
             $fromStatus = $appointment->status->value;
-            $toStatus = $appointment->status->value;
+            $toStatus = $appointment->status === AppointmentStatus::NoShow
+                ? AppointmentStatus::Confirmed->value
+                : $appointment->status->value;
 
             $appointment->update([
                 'appointment_date' => $date->toDateString(),

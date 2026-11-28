@@ -67,7 +67,7 @@ enum AppointmentStatus: string
             self::Completed => [],
             self::Cancelled => [],
             self::Rejected => [],
-            self::NoShow => [],
+            self::NoShow => [self::Confirmed],
         };
     }
 
