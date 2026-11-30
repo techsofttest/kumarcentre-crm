@@ -113,3 +113,16 @@ test('physiotherapist can record payments on assigned referrals but is blocked o
         ])
         ->assertStatus(403);
 });
+
+test('receptionist can access admin dashboard stats while doctor and physio are blocked and admin-only routes stay restricted', function () {
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'is_active' => true]);
+    $receptionist = User::factory()->create(['role' => UserRole::Receptionist, 'is_active' => true]);
+    $doctor = User::factory()->create(['role' => UserRole::Doctor, 'is_active' => true]);
+    $physio = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
+
+    $this->actingAs($admin)->getJson('/api/v1/admin/dashboard-stats')->assertOk();
+    $this->actingAs($receptionist)->getJson('/api/v1/admin/dashboard-stats')->assertOk();
+    $this->actingAs($doctor)->getJson('/api/v1/admin/dashboard-stats')->assertStatus(403);
+    $this->actingAs($physio)->getJson('/api/v1/admin/dashboard-stats')->assertStatus(403);
+    $this->actingAs($receptionist)->getJson('/api/v1/admin/doctors')->assertStatus(403);
+});

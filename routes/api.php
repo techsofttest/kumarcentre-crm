@@ -38,6 +38,7 @@ Route::prefix('v1')->group(function () {
 
         Route::middleware('auth:sanctum')->group(function () {
             Route::get('/me', [AuthController::class, 'me']);
+            Route::put('/password', [AuthController::class, 'changePassword']);
             Route::post('/logout', [AuthController::class, 'logout']);
         });
     });
@@ -142,10 +143,11 @@ Route::prefix('v1')->group(function () {
             ->middleware('role:admin,receptionist,doctor,physiotherapist');
         Route::get('/admin/clinic-schedule', [ClinicScheduleController::class, 'index'])
             ->middleware('role:admin,receptionist,doctor,physiotherapist');
+        Route::get('/admin/dashboard-stats', [AdminDashboardController::class, 'stats'])
+            ->middleware('role:admin,receptionist');
 
         // Administrator Management & Reports Module (Restricted to Admin Role Only)
         Route::prefix('admin')->middleware(EnsureAdminUser::class)->group(function () {
-            Route::get('/dashboard-stats', [AdminDashboardController::class, 'stats']);
             Route::get('/reports/daily', [AdminDashboardController::class, 'dailyReport']);
             Route::get('/reports/export', [AdminDashboardController::class, 'exportCsv']);
 
