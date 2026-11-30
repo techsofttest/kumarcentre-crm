@@ -193,7 +193,7 @@ class PhysiotherapistController extends Controller
                 'total_payments' => $r->total_payments,
                 'outstanding_balance' => $r->outstanding_balance,
                 'available_advance_credit' => $r->available_advance_credit,
-                'payment_status' => $billingPlan === null ? 'Awaiting Billing' : $r->payment_status,
+                'payment_status' => ($billingPlan === null && $r->treatment_cost === null) ? 'Awaiting Billing' : $r->payment_status,
                 'last_session_date' => $lastSession?->started_at?->format('Y-m-d'),
             ];
         });

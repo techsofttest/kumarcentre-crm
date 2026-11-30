@@ -110,4 +110,33 @@ it('creates doctor physio referrals directly as new and allows scheduling and st
         ->assertCreated();
 
     expect($legacyReferral->fresh()->status)->toBe(PhysioReferralStatus::InProgress);
+
+    // Dashboard payment_status reflects Unpaid -> Partial -> Paid for treatment_cost referrals without billingPlan
+    $dashUnpaid = $this->actingAs($physio)->getJson('/api/v1/physiotherapist/dashboard')->assertOk();
+    $refRow = collect($dashUnpaid->json('referrals.data'))->firstWhere('id', $referral->id);
+    expect($refRow['payment_status'])->toBe('Unpaid');
+
+    $this->actingAs($physio)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $referral->id,
+            'amount' => 2000,
+            'payment_method' => 'cash',
+        ])
+        ->assertCreated();
+
+    $dashPartial = $this->actingAs($physio)->getJson('/api/v1/physiotherapist/dashboard')->assertOk();
+    $refRowPartial = collect($dashPartial->json('referrals.data'))->firstWhere('id', $referral->id);
+    expect($refRowPartial['payment_status'])->toBe('Partial');
+
+    $this->actingAs($physio)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $referral->id,
+            'amount' => 2500,
+            'payment_method' => 'upi',
+        ])
+        ->assertCreated();
+
+    $dashPaid = $this->actingAs($physio)->getJson('/api/v1/physiotherapist/dashboard')->assertOk();
+    $refRowPaid = collect($dashPaid->json('referrals.data'))->firstWhere('id', $referral->id);
+    expect($refRowPaid['payment_status'])->toBe('Paid');
 });
