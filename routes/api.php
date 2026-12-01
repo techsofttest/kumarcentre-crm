@@ -48,6 +48,7 @@ Route::prefix('v1')->group(function () {
 
         // Receptionist Module
         Route::prefix('receptionist')->middleware('role:admin,receptionist')->group(function () {
+            Route::get('/doctors', [ReceptionistAppointmentController::class, 'doctors']);
             Route::get('/appointments', [ReceptionistAppointmentController::class, 'index']);
             Route::post('/appointments', [ReceptionistAppointmentController::class, 'store']);
             Route::patch('/appointments/{id}/confirm', [ReceptionistAppointmentController::class, 'confirm']);

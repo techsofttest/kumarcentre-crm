@@ -2,9 +2,12 @@
 
 use App\Enums\PhysioReferralStatus;
 use App\Enums\UserRole;
+use App\Models\Doctor;
+use App\Models\DoctorSchedule;
 use App\Models\Patient;
 use App\Models\PhysiotherapyReferral;
 use App\Models\PhysioVisit;
+use App\Models\Specialization;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
@@ -125,4 +128,53 @@ test('receptionist can access admin dashboard stats while doctor and physio are 
     $this->actingAs($doctor)->getJson('/api/v1/admin/dashboard-stats')->assertStatus(403);
     $this->actingAs($physio)->getJson('/api/v1/admin/dashboard-stats')->assertStatus(403);
     $this->actingAs($receptionist)->getJson('/api/v1/admin/doctors')->assertStatus(403);
+});
+
+test('receptionist and admin can view active doctors with specialization and schedules while doctor and physio are blocked', function () {
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'is_active' => true]);
+    $receptionist = User::factory()->create(['role' => UserRole::Receptionist, 'is_active' => true]);
+    $doctorUser = User::factory()->create(['role' => UserRole::Doctor, 'is_active' => true]);
+    $physio = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
+
+    $spec = Specialization::create(['name' => 'Orthopedic & Spine Rehabilitation', 'is_active' => true]);
+    $activeDoc = Doctor::create([
+        'name' => 'Dr. Sasikumar',
+        'specialization_id' => $spec->id,
+        'mobile_number' => '+919876543210',
+        'default_appointment_duration' => 30,
+        'is_active' => true,
+        'show_on_public_booking' => false,
+    ]);
+    DoctorSchedule::create([
+        'doctor_id' => $activeDoc->id,
+        'day_of_week' => 1,
+        'is_working' => true,
+        'period_start' => '09:00:00',
+        'period_end' => '17:00:00',
+        'sort_order' => 1,
+    ]);
+    Doctor::create([
+        'name' => 'Dr. Inactive',
+        'specialization_id' => $spec->id,
+        'mobile_number' => '+919876543219',
+        'default_appointment_duration' => 30,
+        'is_active' => false,
+        'show_on_public_booking' => true,
+    ]);
+
+    $this->actingAs($receptionist)
+        ->getJson('/api/v1/receptionist/doctors')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.name', 'Dr. Sasikumar')
+        ->assertJsonPath('data.0.specialization.name', 'Orthopedic & Spine Rehabilitation')
+        ->assertJsonCount(1, 'data.0.schedules');
+
+    $this->actingAs($admin)
+        ->getJson('/api/v1/receptionist/doctors')
+        ->assertOk()
+        ->assertJsonCount(1, 'data');
+
+    $this->actingAs($doctorUser)->getJson('/api/v1/receptionist/doctors')->assertStatus(403);
+    $this->actingAs($physio)->getJson('/api/v1/receptionist/doctors')->assertStatus(403);
 });

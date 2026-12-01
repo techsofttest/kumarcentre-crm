@@ -502,4 +502,34 @@ class ReceptionistAppointmentController extends Controller
             ],
         ], 201);
     }
+
+    /**
+     * List active doctors with their specialization, schedules, and upcoming exceptions for reception scheduling.
+     */
+    public function doctors(): JsonResponse
+    {
+        $doctors = Doctor::where('is_active', true)
+            ->with([
+                'specialization:id,name',
+                'schedules' => function ($q) {
+                    $q->orderBy('day_of_week')->with('breaks');
+                },
+                'exceptions' => function ($q) {
+                    $q->whereDate('date', '>=', today())->orderBy('date');
+                },
+            ])
+            ->orderBy('id')
+            ->get([
+                'id',
+                'name',
+                'specialization_id',
+                'default_appointment_duration',
+                'is_active',
+                'show_on_public_booking',
+            ]);
+
+        return response()->json([
+            'data' => $doctors,
+        ]);
+    }
 }
