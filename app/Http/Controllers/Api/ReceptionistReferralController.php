@@ -184,6 +184,12 @@ class ReceptionistReferralController extends Controller
         /** @var User $user */
         $user = $request->user();
 
+        if ($user->isPhysiotherapist()) {
+            return response()->json([
+                'message' => 'Unauthorized. Physiotherapists are not permitted to configure billing plans.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'billing_type' => ['required', 'string', 'in:per_session,package'],
             'session_charge' => ['required_if:billing_type,per_session', 'nullable', 'numeric', 'min:0'],
@@ -193,12 +199,6 @@ class ReceptionistReferralController extends Controller
         ]);
 
         $referral = PhysiotherapyReferral::with(['billingPlan', 'ledgerEntries'])->findOrFail($id);
-
-        if ($user->isPhysiotherapist() && $referral->assigned_physio_id !== $user->id) {
-            return response()->json([
-                'message' => 'Unauthorized. You can only configure billing for your own assigned referrals.',
-            ], 403);
-        }
 
         if ($referral->ledgerEntries()->exists() && $referral->billingPlan && $referral->billingPlan->billing_type->value !== $validated['billing_type']) {
             return response()->json([
@@ -324,6 +324,12 @@ class ReceptionistReferralController extends Controller
         /** @var User $user */
         $user = $request->user();
 
+        if ($user->isPhysiotherapist()) {
+            return response()->json([
+                'message' => 'Unauthorized. Physiotherapists are not permitted to record refunds.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'amount' => ['required', 'numeric', 'gt:0'],
             'payment_method' => ['required', 'string', 'in:cash,upi,card,bank_transfer,other'],
@@ -384,6 +390,12 @@ class ReceptionistReferralController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+
+        if ($user->isPhysiotherapist()) {
+            return response()->json([
+                'message' => 'Unauthorized. Physiotherapists are not permitted to allocate patient credit.',
+            ], 403);
+        }
 
         $validated = $request->validate([
             'amount' => ['required', 'numeric', 'gt:0'],

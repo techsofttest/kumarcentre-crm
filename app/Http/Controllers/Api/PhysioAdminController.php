@@ -183,7 +183,18 @@ class PhysioAdminController extends Controller
         return response()->json([
             'message' => "Treatment Session #{$session->session_number} started and assigned to physiotherapist.",
             'visit' => $visit,
-            'session' => $session,
+            'session' => $user->isPhysiotherapist()
+                ? [
+                    'id' => $session->id,
+                    'referral_id' => $session->referral_id,
+                    'physio_visit_id' => $session->physio_visit_id,
+                    'session_number' => $session->session_number,
+                    'physiotherapist_id' => $session->physiotherapist_id,
+                    'started_by' => $session->started_by,
+                    'started_at' => $session->started_at,
+                    'status' => $session->status?->value ?? $session->status,
+                ]
+                : $session,
         ], 201);
     }
 }

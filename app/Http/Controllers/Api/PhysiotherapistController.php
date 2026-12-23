@@ -60,9 +60,10 @@ class PhysiotherapistController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+        $isPhysio = $user->isPhysiotherapist();
 
         $referralQuery = PhysiotherapyReferral::query();
-        if ($user->isPhysiotherapist()) {
+        if ($isPhysio) {
             $referralQuery->where('assigned_physio_id', $user->id);
         }
 
@@ -75,18 +76,18 @@ class PhysiotherapistController extends Controller
         ])->count();
         $undergoingTreatmentCount = (clone $referralQuery)->where('status', PhysioReferralStatus::InProgress->value)->count();
         $completedSessionsCount = PhysioSession::where('status', PhysioSessionStatus::Completed->value)
-            ->when($user->isPhysiotherapist(), fn ($q) => $q->where('physiotherapist_id', $user->id))
+            ->when($isPhysio, fn ($q) => $q->where('physiotherapist_id', $user->id))
             ->count();
         $awaitingClosureCount = (clone $referralQuery)->where('status', PhysioReferralStatus::TreatmentCompleted->value)->count();
 
         // Today's Scheduled / Active Treatment Sessions
-        $todaySessionsQuery = PhysioSession::with([
+        $todaySessionsQuery = PhysioSession::with(array_values(array_filter([
             'referral.patient:id,name,file_number,mobile_number',
-            'referral.billingPlan',
+            ! $isPhysio ? 'referral.billingPlan' : null,
             'physiotherapist:id,name',
-        ])
+        ])))
             ->whereDate('started_at', Carbon::today())
-            ->when($user->isPhysiotherapist(), fn ($q) => $q->where('physiotherapist_id', $user->id))
+            ->when($isPhysio, fn ($q) => $q->where('physiotherapist_id', $user->id))
             ->orderBy('started_at', 'desc');
 
         $todaySessions = $todaySessionsQuery->get()->map(fn (PhysioSession $s) => [
@@ -112,16 +113,21 @@ class PhysiotherapistController extends Controller
         $search = trim((string) $request->query('search', ''));
         $filterStatus = $request->query('filter', '');
 
-        $patientsQuery = (clone $referralQuery)->with([
+        $withRelations = [
             'patient',
             'referringDoctor:id,name',
             'assignedPhysiotherapist:id,name',
-            'billingPlan',
             'activeVisit',
             'activeSession',
             'sessions' => fn ($q) => $q->orderBy('session_number', 'desc'),
-            'ledgerEntries',
-        ]);
+        ];
+
+        if (! $isPhysio) {
+            $withRelations[] = 'billingPlan';
+            $withRelations[] = 'ledgerEntries';
+        }
+
+        $patientsQuery = (clone $referralQuery)->with($withRelations);
 
         if ($search !== '') {
             $patientsQuery->where(function ($q) use ($search) {
@@ -154,11 +160,10 @@ class PhysiotherapistController extends Controller
         $paginated = $patientsQuery->latest('id')->paginate(20);
 
         // Map referrals data
-        $referralsData = collect($paginated->items())->map(function (PhysiotherapyReferral $r) {
-            $billingPlan = $r->billingPlan;
+        $referralsData = collect($paginated->items())->map(function (PhysiotherapyReferral $r) use ($isPhysio) {
             $lastSession = $r->sessions->first();
 
-            return [
+            $item = [
                 'id' => $r->id,
                 'referral_number' => $r->referral_number ?? "PR-{$r->id}",
                 'patient' => [
@@ -180,26 +185,32 @@ class PhysiotherapistController extends Controller
                 'active_session_id' => $r->activeSession?->id,
                 'active_session_number' => $r->activeSession?->session_number,
                 'treatment_instructions' => $r->treatment_instructions,
-                'billing_configured' => $billingPlan !== null,
-                'billing_model' => $billingPlan?->billing_type?->label() ?? 'Not Configured',
-                'billing_type' => $billingPlan?->billing_type?->value,
-                'session_charge' => $billingPlan?->session_charge !== null ? (float) $billingPlan->session_charge : null,
-                'package_name' => $billingPlan?->package_name,
-                'package_price' => $billingPlan?->package_price !== null ? (float) $billingPlan->package_price : null,
-                'included_sessions' => $billingPlan?->included_sessions,
                 'sessions_completed' => $r->sessions_completed_count,
                 'sessions_remaining' => $r->sessions_remaining_count,
-                'total_charges' => $r->total_charges,
-                'total_payments' => $r->total_payments,
-                'outstanding_balance' => $r->outstanding_balance,
-                'available_advance_credit' => $r->available_advance_credit,
-                'payment_status' => ($billingPlan === null && $r->treatment_cost === null) ? 'Awaiting Billing' : $r->payment_status,
                 'last_session_date' => $lastSession?->started_at?->format('Y-m-d'),
             ];
+
+            if (! $isPhysio) {
+                $billingPlan = $r->billingPlan;
+                $item['billing_configured'] = $billingPlan !== null;
+                $item['billing_model'] = $billingPlan?->billing_type?->label() ?? 'Not Configured';
+                $item['billing_type'] = $billingPlan?->billing_type?->value;
+                $item['session_charge'] = $billingPlan?->session_charge !== null ? (float) $billingPlan->session_charge : null;
+                $item['package_name'] = $billingPlan?->package_name;
+                $item['package_price'] = $billingPlan?->package_price !== null ? (float) $billingPlan->package_price : null;
+                $item['included_sessions'] = $billingPlan?->included_sessions;
+                $item['total_charges'] = $r->total_charges;
+                $item['total_payments'] = $r->total_payments;
+                $item['outstanding_balance'] = $r->outstanding_balance;
+                $item['available_advance_credit'] = $r->available_advance_credit;
+                $item['payment_status'] = ($billingPlan === null && $r->treatment_cost === null) ? 'Awaiting Billing' : $r->payment_status;
+            }
+
+            return $item;
         });
 
-        // Optional filter for outstanding payments after calculating balance
-        if ($filterStatus === 'outstanding') {
+        // Optional filter for outstanding payments after calculating balance (Admin & Receptionist only)
+        if (! $isPhysio && $filterStatus === 'outstanding') {
             $referralsData = $referralsData->filter(fn ($item) => $item['outstanding_balance'] > 0)->values();
         }
 
@@ -232,70 +243,61 @@ class PhysiotherapistController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+        $isPhysio = $user->isPhysiotherapist();
 
-        /** @var PhysiotherapyReferral $referral */
-        $referral = PhysiotherapyReferral::with([
+        $relations = [
             'patient',
             'referringDoctor:id,name',
             'assignedPhysiotherapist:id,name',
             'createdBy:id,name',
             'closedBy:id,name',
-            'billingPlan',
             'sessions.physiotherapist:id,name',
-            'ledgerEntries.createdBy:id,name',
-            'ledgerEntries.receivedBy:id,name',
-            'ledgerEntries.allocationsAsCharge',
-            'ledgerEntries.allocationsAsPayment',
-        ])->findOrFail($id);
+        ];
+
+        if (! $isPhysio) {
+            $relations = array_merge($relations, [
+                'billingPlan',
+                'ledgerEntries.createdBy:id,name',
+                'ledgerEntries.receivedBy:id,name',
+                'ledgerEntries.allocationsAsCharge',
+                'ledgerEntries.allocationsAsPayment',
+                'costRevisions.changedBy:id,name',
+            ]);
+        }
+
+        /** @var PhysiotherapyReferral $referral */
+        $referral = PhysiotherapyReferral::with($relations)->findOrFail($id);
 
         $this->authorizeReferralAccess($user, $referral);
-
-        $billingPlan = $referral->billingPlan;
 
         // Active Session
         $activeSession = $referral->sessions->firstWhere('status', PhysioSessionStatus::InProgress);
 
         // Formatted Sessions
-        $sessionsList = $referral->sessions->map(fn (PhysioSession $s) => [
-            'id' => $s->id,
-            'session_number' => $s->session_number,
-            'date' => $s->started_at?->format('Y-m-d'),
-            'start_time' => $s->started_at?->format('H:i'),
-            'end_time' => $s->completed_at?->format('H:i'),
-            'physiotherapist_name' => $s->physiotherapist?->name ?? 'Physiotherapist',
-            'treatment_performed' => $s->treatment_performed,
-            'patient_response' => $s->patient_response,
-            'progress_remarks' => $s->progress_remarks,
-            'additional_notes' => $s->additional_notes,
-            'status' => $s->status->value,
-            'status_label' => $s->status->label(),
-            'charge_amount' => $s->charge_amount,
-        ]);
+        $sessionsList = $referral->sessions->map(function (PhysioSession $s) use ($isPhysio) {
+            $sessionData = [
+                'id' => $s->id,
+                'session_number' => $s->session_number,
+                'date' => $s->started_at?->format('Y-m-d'),
+                'start_time' => $s->started_at?->format('H:i'),
+                'end_time' => $s->completed_at?->format('H:i'),
+                'physiotherapist_name' => $s->physiotherapist?->name ?? 'Physiotherapist',
+                'treatment_performed' => $s->treatment_performed,
+                'patient_response' => $s->patient_response,
+                'progress_remarks' => $s->progress_remarks,
+                'additional_notes' => $s->additional_notes,
+                'status' => $s->status->value,
+                'status_label' => $s->status->label(),
+            ];
 
-        // Formatted Ledger Entries
-        $ledgerEntries = $referral->ledgerEntries->map(fn (PhysioLedgerEntry $e) => [
-            'id' => $e->id,
-            'reference_number' => $e->reference_number,
-            'transaction_type' => $e->transaction_type->value,
-            'transaction_type_label' => $e->transaction_type->label(),
-            'amount' => (float) $e->amount,
-            'description' => $e->description,
-            'transaction_date' => $e->transaction_date?->format('Y-m-d'),
-            'payment_method' => $e->payment_method?->value,
-            'payment_method_label' => $e->payment_method?->label(),
-            'payment_reference' => $e->payment_reference,
-            'notes' => $e->notes,
-            'created_by' => $e->createdBy?->name ?? 'Staff',
-            'received_by' => $e->receivedBy?->name,
-            'is_charge' => $e->isCharge(),
-            'is_payment' => $e->isPaymentOrCredit(),
-            'allocated_amount' => $e->allocated_amount,
-            'unallocated_amount' => $e->unallocated_amount,
-            'is_reversed' => $e->isReversed(),
-            'reversal_reason' => $e->reversal_reason,
-        ]);
+            if (! $isPhysio) {
+                $sessionData['charge_amount'] = $s->charge_amount;
+            }
 
-        return response()->json([
+            return $sessionData;
+        });
+
+        $responsePayload = [
             'referral' => [
                 'id' => $referral->id,
                 'referral_number' => $referral->referral_number ?? "PR-{$referral->id}",
@@ -322,38 +324,9 @@ class PhysiotherapistController extends Controller
                 'age' => $referral->patient?->age,
                 'gender' => $referral->patient?->gender,
             ],
-            'billing_plan' => [
-                'billing_type' => $billingPlan?->billing_type?->value ?? 'per_session',
-                'billing_type_label' => $billingPlan?->billing_type?->label() ?? 'Per Session',
-                'session_charge' => $billingPlan?->session_charge ? (float) $billingPlan->session_charge : null,
-                'package_name' => $billingPlan?->package_name,
-                'package_price' => $billingPlan?->package_price ? (float) $billingPlan->package_price : null,
-                'included_sessions' => $billingPlan?->included_sessions,
-            ],
-            'financial_summary' => [
-                'treatment_cost' => $referral->treatment_cost !== null ? (float) $referral->treatment_cost : null,
-                'total_charges' => $referral->total_charges,
-                'total_payments' => $referral->total_payments,
-                'outstanding_balance' => $referral->outstanding_balance,
-                'excess_payment' => $referral->excess_payment,
-                'available_advance_credit' => $referral->available_advance_credit,
-                'payment_status' => $referral->payment_status,
-            ],
-            'cost_revisions' => $referral->costRevisions->map(fn ($rev) => [
-                'id' => $rev->id,
-                'previous_cost' => $rev->previous_cost !== null ? (float) $rev->previous_cost : null,
-                'new_cost' => (float) $rev->new_cost,
-                'reason' => $rev->reason,
-                'changed_by' => $rev->changedBy?->name,
-                'created_at' => $rev->created_at?->toIso8601String(),
-            ]),
             'treatment_plan' => [
-                'billing_type' => $billingPlan?->billing_type?->value ?? 'per_session',
                 'sessions_completed' => $referral->sessions_completed_count,
                 'sessions_remaining' => $referral->sessions_remaining_count,
-                'package_payment_progress' => $billingPlan && (float) $billingPlan->package_price > 0
-                    ? min(100, round(($referral->total_payments / (float) $billingPlan->package_price) * 100))
-                    : null,
             ],
             'active_session' => $activeSession ? [
                 'id' => $activeSession->id,
@@ -363,8 +336,66 @@ class PhysiotherapistController extends Controller
                 'status' => $activeSession->status->value,
             ] : null,
             'sessions' => $sessionsList,
-            'ledger' => $ledgerEntries,
-        ]);
+        ];
+
+        if (! $isPhysio) {
+            $billingPlan = $referral->billingPlan;
+
+            $ledgerEntries = $referral->ledgerEntries->map(fn (PhysioLedgerEntry $e) => [
+                'id' => $e->id,
+                'reference_number' => $e->reference_number,
+                'transaction_type' => $e->transaction_type->value,
+                'transaction_type_label' => $e->transaction_type->label(),
+                'amount' => (float) $e->amount,
+                'description' => $e->description,
+                'transaction_date' => $e->transaction_date?->format('Y-m-d'),
+                'payment_method' => $e->payment_method?->value,
+                'payment_method_label' => $e->payment_method?->label(),
+                'payment_reference' => $e->payment_reference,
+                'notes' => $e->notes,
+                'created_by' => $e->createdBy?->name ?? 'Staff',
+                'received_by' => $e->receivedBy?->name,
+                'is_charge' => $e->isCharge(),
+                'is_payment' => $e->isPaymentOrCredit(),
+                'allocated_amount' => $e->allocated_amount,
+                'unallocated_amount' => $e->unallocated_amount,
+                'is_reversed' => $e->isReversed(),
+                'reversal_reason' => $e->reversal_reason,
+            ]);
+
+            $responsePayload['billing_plan'] = [
+                'billing_type' => $billingPlan?->billing_type?->value ?? 'per_session',
+                'billing_type_label' => $billingPlan?->billing_type?->label() ?? 'Per Session',
+                'session_charge' => $billingPlan?->session_charge ? (float) $billingPlan->session_charge : null,
+                'package_name' => $billingPlan?->package_name,
+                'package_price' => $billingPlan?->package_price ? (float) $billingPlan->package_price : null,
+                'included_sessions' => $billingPlan?->included_sessions,
+            ];
+            $responsePayload['financial_summary'] = [
+                'treatment_cost' => $referral->treatment_cost !== null ? (float) $referral->treatment_cost : null,
+                'total_charges' => $referral->total_charges,
+                'total_payments' => $referral->total_payments,
+                'outstanding_balance' => $referral->outstanding_balance,
+                'excess_payment' => $referral->excess_payment,
+                'available_advance_credit' => $referral->available_advance_credit,
+                'payment_status' => $referral->payment_status,
+            ];
+            $responsePayload['cost_revisions'] = $referral->costRevisions->map(fn ($rev) => [
+                'id' => $rev->id,
+                'previous_cost' => $rev->previous_cost !== null ? (float) $rev->previous_cost : null,
+                'new_cost' => (float) $rev->new_cost,
+                'reason' => $rev->reason,
+                'changed_by' => $rev->changedBy?->name,
+                'created_at' => $rev->created_at?->toIso8601String(),
+            ]);
+            $responsePayload['treatment_plan']['billing_type'] = $billingPlan?->billing_type?->value ?? 'per_session';
+            $responsePayload['treatment_plan']['package_payment_progress'] = $billingPlan && (float) $billingPlan->package_price > 0
+                ? min(100, round(($referral->total_payments / (float) $billingPlan->package_price) * 100))
+                : null;
+            $responsePayload['ledger'] = $ledgerEntries;
+        }
+
+        return response()->json($responsePayload);
     }
 
     /**
@@ -400,40 +431,51 @@ class PhysiotherapistController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+        $isPhysio = $user->isPhysiotherapist();
 
-        $validated = $request->validate([
+        if ($isPhysio && $request->has('charge_amount') && $request->input('charge_amount') !== null) {
+            abort(403, 'Physiotherapists are not permitted to submit financial charge amounts.');
+        }
+
+        $rules = [
             'treatment_performed' => ['required', 'string', 'max:2000'],
             'patient_response' => ['nullable', 'string', 'max:1000'],
             'progress_remarks' => ['nullable', 'string', 'max:1000'],
             'additional_notes' => ['nullable', 'string', 'max:1000'],
-            'charge_amount' => ['nullable', 'numeric', 'min:0'],
             'completed_at' => ['nullable', 'date'],
-        ]);
+        ];
+
+        if (! $isPhysio) {
+            $rules['charge_amount'] = ['nullable', 'numeric', 'min:0'];
+        }
+
+        $validated = $request->validate($rules);
 
         /** @var PhysioSession $session */
         $session = PhysioSession::with('referral')->findOrFail($sessionId);
 
         $this->authorizeReferralAccess($user, $session->referral);
 
-        if ($user->isPhysiotherapist() && $session->physiotherapist_id !== null && $session->physiotherapist_id !== $user->id) {
-            abort(403, 'Unauthorized. You can only cancel your own treatment sessions.');
-        }
-
-        if ($user->isPhysiotherapist() && $session->physiotherapist_id !== null && $session->physiotherapist_id !== $user->id) {
+        if ($isPhysio && $session->physiotherapist_id !== null && $session->physiotherapist_id !== $user->id) {
             abort(403, 'Unauthorized. You can only complete your own treatment sessions.');
         }
 
         $completedSession = $this->sessionService->completeSession($session, $validated, $user);
 
+        $sessionPayload = [
+            'id' => $completedSession->id,
+            'session_number' => $completedSession->session_number,
+            'status' => $completedSession->status->value,
+            'completed_at' => $completedSession->completed_at?->format('Y-m-d H:i'),
+        ];
+
+        if (! $isPhysio) {
+            $sessionPayload['charge_amount'] = (float) $completedSession->charge_amount;
+        }
+
         return response()->json([
             'message' => "Session #{$completedSession->session_number} completed successfully.",
-            'session' => [
-                'id' => $completedSession->id,
-                'session_number' => $completedSession->session_number,
-                'status' => $completedSession->status->value,
-                'completed_at' => $completedSession->completed_at?->format('Y-m-d H:i'),
-                'charge_amount' => (float) $completedSession->charge_amount,
-            ],
+            'session' => $sessionPayload,
         ]);
     }
 
@@ -587,6 +629,10 @@ class PhysiotherapistController extends Controller
         /** @var User $user */
         $user = $request->user();
 
+        if ($user->isPhysiotherapist()) {
+            abort(403, 'Physiotherapists are not permitted to record payments.');
+        }
+
         $validated = $request->validate([
             'referral_id' => ['required', 'integer', 'exists:physiotherapy_referrals,id'],
             'amount' => ['required', 'numeric', 'min:1'],
@@ -632,6 +678,10 @@ class PhysiotherapistController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+
+        if ($user->isPhysiotherapist()) {
+            abort(403, 'Physiotherapists are not permitted to access financial ledgers.');
+        }
 
         $referralId = $request->query('referral_id');
         $patientId = $request->query('patient_id');
@@ -713,6 +763,7 @@ class PhysiotherapistController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
+        $isPhysio = $user->isPhysiotherapist();
 
         $startDate = $request->query('start_date', Carbon::today()->startOfMonth()->toDateString());
         $endDate = $request->query('end_date', Carbon::today()->toDateString());
@@ -720,7 +771,7 @@ class PhysiotherapistController extends Controller
         // Daily Sessions
         $sessionsQuery = PhysioSession::with(['referral.patient:id,name,file_number', 'physiotherapist:id,name'])
             ->whereBetween(DB::raw('DATE(started_at)'), [$startDate, $endDate])
-            ->when($user->isPhysiotherapist(), fn ($q) => $q->where('physiotherapist_id', $user->id))
+            ->when($isPhysio, fn ($q) => $q->where('physiotherapist_id', $user->id))
             ->orderBy('started_at', 'desc');
 
         $sessions = $sessionsQuery->get();
@@ -728,51 +779,65 @@ class PhysiotherapistController extends Controller
         $completedCount = $sessions->where('status', PhysioSessionStatus::Completed)->count();
         $inProgressCount = $sessions->where('status', PhysioSessionStatus::InProgress)->count();
 
-        // Financial Collections within date range
-        $paymentsQuery = PhysioLedgerEntry::doesntHave('reversalEntries')
-            ->where('transaction_type', PhysioLedgerTransactionType::PaymentReceived->value)
-            ->whereBetween('transaction_date', [$startDate, $endDate])
-            ->when($user->isPhysiotherapist(), fn ($q) => $q->where('created_by', $user->id));
+        // Financial Collections within date range (Admin & Receptionist only)
+        $totalCollections = null;
+        if (! $isPhysio) {
+            $paymentsQuery = PhysioLedgerEntry::doesntHave('reversalEntries')
+                ->where('transaction_type', PhysioLedgerTransactionType::PaymentReceived->value)
+                ->whereBetween('transaction_date', [$startDate, $endDate]);
 
-        $totalCollections = (float) $paymentsQuery->sum('amount');
+            $totalCollections = (float) $paymentsQuery->sum('amount');
+        }
 
         // Referral Stats
         $referralsQuery = PhysiotherapyReferral::query()
-            ->when($user->isPhysiotherapist(), fn ($q) => $q->where('assigned_physio_id', $user->id));
+            ->when($isPhysio, fn ($q) => $q->where('assigned_physio_id', $user->id));
 
         $totalReferrals = (clone $referralsQuery)->count();
         $activeReferrals = (clone $referralsQuery)->where('status', PhysioReferralStatus::InProgress->value)->count();
         $completedReferrals = (clone $referralsQuery)->where('status', PhysioReferralStatus::TreatmentCompleted->value)->count();
         $closedReferrals = (clone $referralsQuery)->where('status', PhysioReferralStatus::Closed->value)->count();
 
+        $summary = [
+            'total_sessions' => $sessions->count(),
+            'completed_sessions' => $completedCount,
+            'in_progress_sessions' => $inProgressCount,
+            'total_referrals' => $totalReferrals,
+            'active_referrals' => $activeReferrals,
+            'completed_referrals' => $completedReferrals,
+            'closed_referrals' => $closedReferrals,
+        ];
+
+        if (! $isPhysio) {
+            $summary['total_collections'] = $totalCollections;
+        }
+
         return response()->json([
             'date_range' => [
                 'start_date' => $startDate,
                 'end_date' => $endDate,
             ],
-            'summary' => [
-                'total_sessions' => $sessions->count(),
-                'completed_sessions' => $completedCount,
-                'in_progress_sessions' => $inProgressCount,
-                'total_collections' => $totalCollections,
-                'total_referrals' => $totalReferrals,
-                'active_referrals' => $activeReferrals,
-                'completed_referrals' => $completedReferrals,
-                'closed_referrals' => $closedReferrals,
-            ],
-            'sessions' => $sessions->map(fn (PhysioSession $s) => [
-                'id' => $s->id,
-                'session_number' => $s->session_number,
-                'date' => $s->started_at?->format('Y-m-d'),
-                'time' => $s->started_at?->format('H:i'),
-                'patient_name' => $s->referral?->patient?->name,
-                'patient_file_number' => $s->referral?->patient?->file_number,
-                'physiotherapist_name' => $s->physiotherapist?->name,
-                'status' => $s->status->value,
-                'charge_amount' => (float) ($s->charge_amount ?? 0),
-                'session_remark' => $s->progress_remarks ?: ($s->treatment_performed ?: $s->additional_notes),
-                'patient_response' => $s->patient_response,
-            ]),
+            'summary' => $summary,
+            'sessions' => $sessions->map(function (PhysioSession $s) use ($isPhysio) {
+                $row = [
+                    'id' => $s->id,
+                    'session_number' => $s->session_number,
+                    'date' => $s->started_at?->format('Y-m-d'),
+                    'time' => $s->started_at?->format('H:i'),
+                    'patient_name' => $s->referral?->patient?->name,
+                    'patient_file_number' => $s->referral?->patient?->file_number,
+                    'physiotherapist_name' => $s->physiotherapist?->name,
+                    'status' => $s->status->value,
+                    'session_remark' => $s->progress_remarks ?: ($s->treatment_performed ?: $s->additional_notes),
+                    'patient_response' => $s->patient_response,
+                ];
+
+                if (! $isPhysio) {
+                    $row['charge_amount'] = (float) ($s->charge_amount ?? 0);
+                }
+
+                return $row;
+            }),
         ]);
     }
 
@@ -812,9 +877,42 @@ class PhysiotherapistController extends Controller
         }
 
         $appointments = $query->paginate(20);
+        $isPhysio = $physio->isPhysiotherapist();
+
+        $data = $isPhysio
+            ? collect($appointments->items())->map(fn (Appointment $apt) => [
+                'id' => $apt->id,
+                'reference' => $apt->reference,
+                'patient_id' => $apt->patient_id,
+                'doctor_id' => $apt->doctor_id,
+                'assigned_physio_id' => $apt->assigned_physio_id,
+                'appointment_type' => $apt->appointment_type?->value ?? $apt->appointment_type,
+                'appointment_date' => $apt->appointment_date?->format('Y-m-d') ?? (string) $apt->appointment_date,
+                'start_time' => $apt->start_time,
+                'end_time' => $apt->end_time,
+                'status' => $apt->status?->value ?? (string) $apt->status,
+                'internal_notes' => $apt->internal_notes,
+                'physio_completion_notes' => $apt->physio_completion_notes,
+                'checked_in_at' => $apt->checked_in_at?->toIso8601String(),
+                'completed_at' => $apt->completed_at?->toIso8601String(),
+                'patient' => $apt->patient,
+                'doctor' => $apt->doctor,
+                'physiotherapy_referrals' => $apt->physiotherapyReferrals->map(fn (PhysiotherapyReferral $r) => [
+                    'id' => $r->id,
+                    'referral_number' => $r->referral_number,
+                    'patient_id' => $r->patient_id,
+                    'appointment_id' => $r->appointment_id,
+                    'assigned_physio_id' => $r->assigned_physio_id,
+                    'referral_date' => $r->referral_date?->format('Y-m-d'),
+                    'treatment_instructions' => $r->treatment_instructions,
+                    'clinical_remarks' => $r->clinical_remarks,
+                    'status' => $r->status?->value ?? (string) $r->status,
+                ])->values(),
+            ])->values()
+            : $appointments->items();
 
         return response()->json([
-            'data' => $appointments->items(),
+            'data' => $data,
             'meta' => [
                 'current_page' => $appointments->currentPage(),
                 'last_page' => $appointments->lastPage(),

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\AppointmentPaymentStatus;
 use App\Enums\AppointmentStatus;
 use App\Enums\AppointmentType;
 use App\Enums\ReminderResponse;
@@ -26,12 +27,16 @@ class Appointment extends Model
         'appointment_date',
         'start_time',
         'end_time',
+        'consultation_fee',
+        'payment_status',
+        'paid_amount',
         'status',
         'reminder_response',
         'reminder_response_at',
         'cancellation_reason',
         'rejection_reason',
         'internal_notes',
+        'patient_notes',
         'physio_completion_notes',
         'created_by',
         'confirmed_by',
@@ -53,6 +58,9 @@ class Appointment extends Model
         return [
             'appointment_type' => AppointmentType::class,
             'appointment_date' => 'date:Y-m-d',
+            'consultation_fee' => 'decimal:2',
+            'payment_status' => AppointmentPaymentStatus::class,
+            'paid_amount' => 'decimal:2',
             'status' => AppointmentStatus::class,
             'reminder_response' => ReminderResponse::class,
             'reminder_response_at' => 'datetime',
@@ -128,6 +136,23 @@ class Appointment extends Model
     public function whatsappLogs(): HasMany
     {
         return $this->hasMany(WhatsAppMessageLog::class)->latest();
+    }
+
+    public function payments(): HasMany
+    {
+        return $this->hasMany(AppointmentPayment::class)->orderBy('paid_at')->orderBy('id');
+    }
+
+    public function getOutstandingAmountAttribute(): float
+    {
+        return max(0.0, round((float) $this->consultation_fee - (float) $this->paid_amount, 2));
+    }
+
+    public function requiresConsultationPayment(): bool
+    {
+        return $this->appointment_type === AppointmentType::NewRegistration
+            && $this->payment_status === AppointmentPaymentStatus::Pending
+            && round((float) $this->consultation_fee, 2) > 0;
     }
 
     /**

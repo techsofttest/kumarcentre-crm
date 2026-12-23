@@ -2,24 +2,29 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\AppointmentCollectionStage;
+use App\Enums\AppointmentPaymentStatus;
 use App\Enums\AppointmentStatus;
 use App\Enums\AppointmentType;
+use App\Enums\PaymentMethod;
 use App\Enums\ReminderResponse;
 use App\Http\Controllers\Controller;
 use App\Models\Appointment;
+use App\Models\AppointmentPayment;
 use App\Models\Doctor;
 use App\Models\Patient;
 use App\Models\User;
+use App\Rules\ValidPhoneNumber;
 use App\Services\AppointmentAvailabilityService;
 use App\Services\AppointmentCheckInService;
 use App\Services\AppointmentService;
 use App\Services\DoctorScheduleService;
 use App\Services\PatientLookupService;
 use App\Services\PatientService;
+use App\Support\PhoneNumber;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class ReceptionistAppointmentController extends Controller
@@ -52,6 +57,7 @@ class ReceptionistAppointmentController extends Controller
             'assignedPhysiotherapist:id,name',
             'consultation:id,appointment_id,remarks,outcome,completed_at',
             'physiotherapyReferrals:id,appointment_id',
+            'payments.collectedBy:id,name',
         ])->latest('appointment_date');
 
         $noShowFilter = function ($q) use ($today) {
@@ -123,7 +129,7 @@ class ReceptionistAppointmentController extends Controller
                     'doctor_remarks' => $apt->consultation?->remarks,
                     'is_referred_to_physio' => $apt->physiotherapyReferrals->isNotEmpty() || $apt->consultation?->outcome === 'referred_to_physio',
                     'check_in_eligibility' => $this->checkInService->validateEligibility($apt),
-                ]);
+                ], $this->serializeAppointmentPaymentSummary($apt));
             })->values(),
             'physiotherapists' => $physiotherapists,
             'meta' => [
@@ -189,13 +195,19 @@ class ReceptionistAppointmentController extends Controller
         $validated = $request->validate([
             'confirm_late' => ['nullable', 'boolean'],
             'check_in_remarks' => ['nullable', 'string', 'max:500'],
+            'payment' => ['nullable', 'array'],
+            'payment.payment_method' => ['required_with:payment', Rule::enum(PaymentMethod::class)],
+            'payment.reference_number' => ['nullable', 'string', 'max:100'],
+            'payment.idempotency_key' => ['nullable', 'string', 'max:100'],
+            'payment.notes' => ['nullable', 'string', 'max:500'],
         ]);
 
         $result = $this->checkInService->checkIn(
             $id,
             $request->user(),
             (bool) ($validated['confirm_late'] ?? false),
-            $validated['check_in_remarks'] ?? null
+            $validated['check_in_remarks'] ?? null,
+            $validated['payment'] ?? null
         );
 
         if ($result['requires_confirmation']) {
@@ -203,7 +215,11 @@ class ReceptionistAppointmentController extends Controller
                 'requires_confirmation' => true,
                 'check_in_type' => $result['check_in_type'],
                 'warning_message' => $result['warning_message'],
-                'appointment' => $result['appointment'],
+                'requires_payment' => $result['requires_payment'],
+                'appointment' => array_merge(
+                    $result['appointment']->toArray(),
+                    $this->serializeAppointmentPaymentSummary($result['appointment'])
+                ),
                 'status' => $result['appointment']->status->value,
                 'status_label' => $result['appointment']->status->label(),
             ]);
@@ -213,9 +229,13 @@ class ReceptionistAppointmentController extends Controller
 
         return response()->json([
             'requires_confirmation' => false,
+            'requires_payment' => false,
             'check_in_type' => $result['check_in_type'],
             'message' => 'Patient successfully checked in and added to Doctor waiting queue.',
-            'appointment' => $checkedIn,
+            'appointment' => array_merge(
+                $checkedIn->toArray(),
+                $this->serializeAppointmentPaymentSummary($checkedIn)
+            ),
             'status' => $checkedIn->status->value,
             'status_label' => $checkedIn->status->label(),
         ]);
@@ -357,27 +377,23 @@ class ReceptionistAppointmentController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'mobile_number' => ['required', 'string', 'max:20'],
-            'alternate_contact_number' => ['nullable', 'string', 'max:20'],
+            'country_code' => ['nullable', 'string', Rule::in(PhoneNumber::supportedCodes())],
+            'mobile_number' => ['required', 'string', new ValidPhoneNumber($request->input('country_code'))],
+            'alternate_country_code' => ['nullable', 'string', Rule::in(PhoneNumber::supportedCodes())],
+            'alternate_contact_number' => ['nullable', 'string', new ValidPhoneNumber($request->input('alternate_country_code'))],
             'date_of_birth' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
             'gender' => ['nullable', 'in:M,F,O'],
             'allow_duplicate' => ['nullable', 'boolean'],
         ]);
 
         $allowDuplicate = (bool) ($validated['allow_duplicate'] ?? false);
+        $normalizedMobile = PhoneNumber::normalize($validated['mobile_number'], $validated['country_code'] ?? null);
+        $normalizedAlternate = PhoneNumber::normalize($validated['alternate_contact_number'] ?? null, $validated['alternate_country_code'] ?? null);
 
-        // Check if an existing patient with exact same mobile number exists
-        $normalizedInput = $this->patientLookupService->normalizeMobile($validated['mobile_number']);
-        $isSqlite = DB::connection()->getDriverName() === 'sqlite';
-
-        $existing = Patient::query()
-            ->when($isSqlite, function ($q) use ($normalizedInput) {
-                $q->where('mobile_number', 'LIKE', "%{$normalizedInput}");
-            }, function ($q) use ($normalizedInput) {
-                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
-                $q->whereRaw("{$cleanMobile} = ?", [$normalizedInput]);
-            })
-            ->first();
+        $existing = $this->patientLookupService->findByMobile(
+            $normalizedMobile ?? $validated['mobile_number'],
+            countryCode: $validated['country_code'] ?? null
+        )->first();
 
         if ($existing && ! $allowDuplicate) {
             return response()->json([
@@ -398,8 +414,8 @@ class ReceptionistAppointmentController extends Controller
 
         $patient = $this->patientService->create([
             'name' => $validated['name'],
-            'mobile_number' => $validated['mobile_number'],
-            'alternate_contact_number' => $validated['alternate_contact_number'] ?? null,
+            'mobile_number' => $normalizedMobile,
+            'alternate_contact_number' => $normalizedAlternate,
             'date_of_birth' => $validated['date_of_birth'] ?? null,
             'gender' => $validated['gender'] ?? null,
             'registration_date' => now()->toDateString(),
@@ -436,11 +452,30 @@ class ReceptionistAppointmentController extends Controller
             'assigned_physio_id' => ['nullable', 'integer', 'exists:users,id'],
             'internal_notes' => ['nullable', 'string', 'max:1000'],
             'send_whatsapp' => ['nullable', 'boolean'],
+            'collect_payment' => ['nullable', 'boolean'],
+            'payment_method' => ['nullable', Rule::enum(PaymentMethod::class)],
+            'payment_reference' => ['nullable', 'string', 'max:100'],
+            'payment_notes' => ['nullable', 'string', 'max:500'],
+            'idempotency_key' => ['nullable', 'string', 'max:100'],
         ]);
 
         $doctor = Doctor::where('is_active', true)->findOrFail($validated['doctor_id']);
         $patient = Patient::findOrFail($validated['patient_id']);
         $type = AppointmentType::from($validated['appointment_type']);
+        $collectPayment = (bool) ($validated['collect_payment'] ?? false);
+
+        if ($collectPayment && $type !== AppointmentType::NewRegistration) {
+            return response()->json([
+                'message' => 'Consultation payment collection is only permitted for New Registration appointments.',
+            ], 422);
+        }
+
+        if ($collectPayment && round((float) $doctor->consultation_fee, 2) > 0 && empty($validated['payment_method'])) {
+            return response()->json([
+                'message' => 'Payment method is required when collecting consultation fee during booking.',
+                'errors' => ['payment_method' => ['The payment method field is required when collecting payment.']],
+            ], 422);
+        }
 
         // Business rule check: Review and Procedure require an existing file number
         if ($type->requiresFileNumber() && empty($patient->file_number)) {
@@ -465,6 +500,11 @@ class ReceptionistAppointmentController extends Controller
                 'assigned_physio_id' => $validated['assigned_physio_id'] ?? null,
                 'internal_notes' => $validated['internal_notes'] ?? null,
                 'send_whatsapp' => (bool) ($validated['send_whatsapp'] ?? true),
+                'collect_payment' => $collectPayment,
+                'payment_method' => $validated['payment_method'] ?? null,
+                'payment_reference' => $validated['payment_reference'] ?? null,
+                'payment_notes' => $validated['payment_notes'] ?? null,
+                'idempotency_key' => $validated['idempotency_key'] ?? null,
             ], $request->user()->id);
         } catch (\RuntimeException $e) {
             return response()->json([
@@ -472,11 +512,11 @@ class ReceptionistAppointmentController extends Controller
             ], 422);
         }
 
-        $appointment->load(['patient', 'doctor', 'assignedPhysiotherapist']);
+        $appointment->load(['patient', 'doctor', 'assignedPhysiotherapist', 'payments.collectedBy:id,name']);
 
         return response()->json([
             'message' => 'Appointment created and confirmed successfully.',
-            'appointment' => [
+            'appointment' => array_merge([
                 'id' => $appointment->id,
                 'reference' => $appointment->reference,
                 'appointment_type' => $appointment->appointment_type->value,
@@ -499,12 +539,12 @@ class ReceptionistAppointmentController extends Controller
                     'id' => $appointment->assignedPhysiotherapist->id,
                     'name' => $appointment->assignedPhysiotherapist->name,
                 ] : null,
-            ],
+            ], $this->serializeAppointmentPaymentSummary($appointment)),
         ], 201);
     }
 
     /**
-     * List active doctors with their specialization, schedules, and upcoming exceptions for reception scheduling.
+     * List active doctors with their specialization, consultation fee, schedules, and upcoming exceptions for reception scheduling.
      */
     public function doctors(): JsonResponse
     {
@@ -524,6 +564,7 @@ class ReceptionistAppointmentController extends Controller
                 'name',
                 'specialization_id',
                 'default_appointment_duration',
+                'consultation_fee',
                 'is_active',
                 'show_on_public_booking',
             ]);
@@ -531,5 +572,314 @@ class ReceptionistAppointmentController extends Controller
         return response()->json([
             'data' => $doctors,
         ]);
+    }
+
+    /**
+     * Calculate and return available time slots for any active doctor for receptionist booking.
+     */
+    public function doctorSlots(Request $request, int $id): JsonResponse
+    {
+        $request->validate([
+            'date' => ['required', 'date_format:Y-m-d', 'after_or_equal:today'],
+            'appointment_type' => ['nullable', 'string'],
+        ]);
+
+        $doctor = Doctor::where('is_active', true)->findOrFail($id);
+        $date = Carbon::parse($request->query('date'));
+        $appointmentType = $request->query('appointment_type');
+
+        $status = $this->availabilityService->getDateAvailabilityStatus($doctor, $date);
+
+        if (! $status['available']) {
+            return response()->json([
+                'date' => $date->toDateString(),
+                'doctor_id' => $doctor->id,
+                'doctor_name' => $doctor->name,
+                'slots' => [],
+                'is_date_available' => false,
+                'message' => $status['reason'] ?? 'Doctor is not available on this date.',
+                'exclusion' => $status['exclusion'] ?? null,
+            ]);
+        }
+
+        $slots = $this->availabilityService->getSlotsForDate($doctor, $date, $appointmentType);
+
+        if (empty($slots)) {
+            return response()->json([
+                'date' => $date->toDateString(),
+                'doctor_id' => $doctor->id,
+                'doctor_name' => $doctor->name,
+                'slots' => [],
+                'is_date_available' => false,
+                'message' => 'No appointment slots are available on this date.',
+            ]);
+        }
+
+        return response()->json([
+            'date' => $date->toDateString(),
+            'doctor_id' => $doctor->id,
+            'doctor_name' => $doctor->name,
+            'is_date_available' => true,
+            'slots' => $slots,
+        ]);
+    }
+
+    /**
+     * Get consultation payment details and transaction history for an appointment.
+     */
+    public function payments(int $id): JsonResponse
+    {
+        $appointment = Appointment::with([
+            'patient:id,name,file_number,mobile_number',
+            'doctor:id,name',
+            'payments.collectedBy:id,name',
+        ])->findOrFail($id);
+
+        return response()->json(array_merge([
+            'appointment' => [
+                'id' => $appointment->id,
+                'reference' => $appointment->reference,
+                'appointment_type' => $appointment->appointment_type->value,
+                'appointment_type_label' => $appointment->appointment_type->label(),
+                'status' => $appointment->status->value,
+                'status_label' => $appointment->status->label(),
+                'patient' => $appointment->patient,
+                'doctor' => $appointment->doctor,
+            ],
+        ], $this->serializeAppointmentPaymentSummary($appointment)));
+    }
+
+    /**
+     * Get paginated read-only consultation fee ledger for Admin and Receptionist.
+     */
+    public function consultationLedger(Request $request): JsonResponse
+    {
+        $tz = config('app.timezone', 'Asia/Kolkata');
+        $search = trim((string) $request->query('search', ''));
+        $stage = trim((string) $request->query('collection_stage', ''));
+        $method = trim((string) $request->query('payment_method', ''));
+
+        $baseQuery = AppointmentPayment::with([
+            'appointment:id,reference,appointment_type,appointment_date,status',
+            'patient:id,name,file_number,mobile_number',
+            'doctor:id,name',
+            'collectedBy:id,name',
+        ])
+            ->whereHas('appointment', function ($q) {
+                $q->where('appointment_type', AppointmentType::NewRegistration->value);
+            });
+
+        if ($stage !== '' && in_array($stage, [AppointmentCollectionStage::Booking->value, AppointmentCollectionStage::CheckIn->value], true)) {
+            $baseQuery->where('collection_stage', $stage);
+        }
+
+        if ($method !== '') {
+            $baseQuery->where('payment_method', $method);
+        }
+
+        if ($search !== '') {
+            $baseQuery->where(function ($q) use ($search) {
+                $q->where('transaction_number', 'like', "%{$search}%")
+                    ->orWhere('reference_number', 'like', "%{$search}%")
+                    ->orWhereHas('appointment', fn ($aq) => $aq->where('reference', 'like', "%{$search}%"))
+                    ->orWhereHas('patient', function ($pq) use ($search) {
+                        $pq->where('name', 'like', "%{$search}%")
+                            ->orWhere('file_number', 'like', "%{$search}%")
+                            ->orWhere('mobile_number', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('doctor', fn ($dq) => $dq->where('name', 'like', "%{$search}%"));
+            });
+        }
+
+        $paginated = (clone $baseQuery)
+            ->orderByDesc('paid_at')
+            ->orderByDesc('id')
+            ->paginate(20);
+
+        $allPaymentsQuery = AppointmentPayment::whereHas('appointment', function ($q) {
+            $q->where('appointment_type', AppointmentType::NewRegistration->value);
+        });
+
+        $totalCollected = round((float) (clone $allPaymentsQuery)->sum('amount'), 2);
+        $bookingCollected = round((float) (clone $allPaymentsQuery)->where('collection_stage', AppointmentCollectionStage::Booking->value)->sum('amount'), 2);
+        $checkInCollected = round((float) (clone $allPaymentsQuery)->where('collection_stage', AppointmentCollectionStage::CheckIn->value)->sum('amount'), 2);
+        $transactionCount = (clone $allPaymentsQuery)->count();
+
+        $pendingFees = round((float) Appointment::where('appointment_type', AppointmentType::NewRegistration->value)
+            ->where('payment_status', AppointmentPaymentStatus::Pending->value)
+            ->whereNotIn('status', [AppointmentStatus::Cancelled->value, AppointmentStatus::Rejected->value])
+            ->selectRaw('COALESCE(SUM(CASE WHEN consultation_fee > paid_amount THEN consultation_fee - paid_amount ELSE 0 END), 0) as pending_total')
+            ->value('pending_total'), 2);
+
+        $data = collect($paginated->items())->map(fn (AppointmentPayment $p) => [
+            'id' => $p->id,
+            'transaction_number' => $p->transaction_number,
+            'paid_at' => $p->paid_at?->copy()->timezone($tz)->toIso8601String(),
+            'paid_at_formatted' => $p->paid_at?->copy()->timezone($tz)->format('d M Y, h:i A'),
+            'amount' => (float) $p->amount,
+            'payment_method' => $p->payment_method?->value ?? (string) $p->payment_method,
+            'payment_method_label' => $p->payment_method?->label() ?? ucfirst((string) $p->payment_method),
+            'reference_number' => $p->reference_number,
+            'collection_stage' => $p->collection_stage?->value ?? (string) $p->collection_stage,
+            'collection_stage_label' => $p->collection_stage?->label() ?? ucfirst((string) $p->collection_stage),
+            'appointment_id' => $p->appointment_id,
+            'appointment_reference' => $p->appointment?->reference,
+            'appointment_date' => $p->appointment?->appointment_date?->format('Y-m-d'),
+            'appointment_status' => $p->appointment?->status?->value,
+            'patient_name' => $p->patient?->name,
+            'patient_file_number' => $p->patient?->file_number,
+            'patient_mobile_number' => $p->patient?->mobile_number,
+            'doctor_name' => $p->doctor?->name,
+            'collected_by_name' => $p->collectedBy?->name,
+            'notes' => $p->notes,
+        ])->values();
+
+        return response()->json([
+            'data' => $data,
+            'summary' => [
+                'total_collected' => $totalCollected,
+                'booking_collected' => $bookingCollected,
+                'check_in_collected' => $checkInCollected,
+                'pending_fees' => $pendingFees,
+                'transaction_count' => $transactionCount,
+            ],
+            'meta' => [
+                'current_page' => $paginated->currentPage(),
+                'last_page' => $paginated->lastPage(),
+                'total' => $paginated->total(),
+            ],
+        ]);
+    }
+
+    /**
+     * Get today's consultation payment collection summary (Asia/Kolkata, New Registration only).
+     */
+    public function todaysCollectionSummary(): JsonResponse
+    {
+        $tz = config('app.timezone', 'Asia/Kolkata');
+        $now = Carbon::now($tz);
+        $startOfDay = $now->copy()->startOfDay();
+        $endOfDay = $now->copy()->endOfDay();
+
+        $payments = AppointmentPayment::with([
+            'appointment:id,reference,appointment_type,status',
+            'patient:id,name,file_number,mobile_number',
+            'doctor:id,name',
+            'collectedBy:id,name',
+        ])
+            ->whereBetween('paid_at', [$startOfDay, $endOfDay])
+            ->whereHas('appointment', function ($q) {
+                $q->where('appointment_type', AppointmentType::NewRegistration->value);
+            })
+            ->orderByDesc('paid_at')
+            ->orderByDesc('id')
+            ->get();
+
+        $totalCollected = round((float) $payments->sum(fn (AppointmentPayment $p) => (float) $p->amount), 2);
+        $bookingCollected = round((float) $payments
+            ->where('collection_stage', AppointmentCollectionStage::Booking)
+            ->sum(fn (AppointmentPayment $p) => (float) $p->amount), 2);
+        $checkInCollected = round((float) $payments
+            ->where('collection_stage', AppointmentCollectionStage::CheckIn)
+            ->sum(fn (AppointmentPayment $p) => (float) $p->amount), 2);
+
+        $byMethod = collect(PaymentMethod::cases())->map(function (PaymentMethod $method) use ($payments) {
+            $matching = $payments->where('payment_method', $method);
+            $sum = round((float) $matching->sum(fn (AppointmentPayment $p) => (float) $p->amount), 2);
+
+            return [
+                'payment_method' => $method->value,
+                'label' => $method->label(),
+                'count' => $matching->count(),
+                'total' => number_format($sum, 2, '.', ''),
+            ];
+        })->values();
+
+        return response()->json([
+            'date' => $now->toDateString(),
+            'timezone' => $tz,
+            'summary' => [
+                'total_collected' => number_format($totalCollected, 2, '.', ''),
+                'transaction_count' => $payments->count(),
+                'booking_collected' => number_format($bookingCollected, 2, '.', ''),
+                'check_in_collected' => number_format($checkInCollected, 2, '.', ''),
+                'by_payment_method' => $byMethod,
+            ],
+            'transactions' => $payments->map(fn (AppointmentPayment $p) => [
+                'id' => $p->id,
+                'transaction_number' => $p->transaction_number,
+                'paid_at' => $p->paid_at?->copy()->timezone($tz)->toIso8601String(),
+                'paid_time' => $p->paid_at?->copy()->timezone($tz)->format('h:i A'),
+                'amount' => number_format((float) $p->amount, 2, '.', ''),
+                'payment_method' => $p->payment_method?->value ?? (string) $p->payment_method,
+                'payment_method_label' => $p->payment_method?->label() ?? ucfirst((string) $p->payment_method),
+                'reference_number' => $p->reference_number,
+                'collection_stage' => $p->collection_stage?->value ?? (string) $p->collection_stage,
+                'collection_stage_label' => $p->collection_stage?->label() ?? ucfirst((string) $p->collection_stage),
+                'appointment_id' => $p->appointment_id,
+                'appointment_reference' => $p->appointment?->reference,
+                'appointment_status' => $p->appointment?->status?->value,
+                'patient_name' => $p->patient?->name,
+                'patient_file_number' => $p->patient?->file_number,
+                'doctor_name' => $p->doctor?->name,
+                'collected_by_name' => $p->collectedBy?->name,
+                'notes' => $p->notes,
+            ])->values(),
+        ]);
+    }
+
+    /**
+     * Build sanitized consultation payment fields for an appointment.
+     *
+     * @return array{consultation_fee: string, paid_amount: string, outstanding_amount: string, payment_status: string, payment_status_label: string, payments: array<int, array<string, mixed>>}
+     */
+    private function serializeAppointmentPaymentSummary(Appointment $appointment): array
+    {
+        $isEligibleType = $appointment->appointment_type === AppointmentType::NewRegistration;
+        if (! $isEligibleType) {
+            return [
+                'consultation_fee' => '0.00',
+                'paid_amount' => '0.00',
+                'outstanding_amount' => '0.00',
+                'payment_status' => AppointmentPaymentStatus::NotRequired->value,
+                'payment_status_label' => AppointmentPaymentStatus::NotRequired->label(),
+                'payments' => [],
+            ];
+        }
+
+        $tz = config('app.timezone', 'Asia/Kolkata');
+        $fee = max(0.0, round((float) $appointment->consultation_fee, 2));
+        $paid = max(0.0, round((float) $appointment->paid_amount, 2));
+        $paymentStatus = $appointment->payment_status ?? ($fee > 0 ? AppointmentPaymentStatus::Pending : AppointmentPaymentStatus::NotRequired);
+        $outstanding = $paymentStatus === AppointmentPaymentStatus::Pending ? max(0.0, round($fee - $paid, 2)) : 0.0;
+
+        $payments = $appointment->relationLoaded('payments')
+            ? $appointment->payments
+            : $appointment->payments()->with('collectedBy:id,name')->get();
+
+        return [
+            'consultation_fee' => number_format($fee, 2, '.', ''),
+            'paid_amount' => number_format($paid, 2, '.', ''),
+            'outstanding_amount' => number_format($outstanding, 2, '.', ''),
+            'payment_status' => $paymentStatus->value,
+            'payment_status_label' => $paymentStatus->label(),
+            'payments' => $payments->map(fn (AppointmentPayment $p) => [
+                'id' => $p->id,
+                'transaction_number' => $p->transaction_number,
+                'amount' => number_format((float) $p->amount, 2, '.', ''),
+                'payment_method' => $p->payment_method?->value ?? (string) $p->payment_method,
+                'payment_method_label' => $p->payment_method?->label() ?? ucfirst((string) $p->payment_method),
+                'reference_number' => $p->reference_number,
+                'collection_stage' => $p->collection_stage?->value ?? (string) $p->collection_stage,
+                'collection_stage_label' => $p->collection_stage?->label() ?? ucfirst((string) $p->collection_stage),
+                'paid_at' => $p->paid_at?->copy()->timezone($tz)->toIso8601String(),
+                'paid_at_formatted' => $p->paid_at?->copy()->timezone($tz)->format('d M Y, h:i A'),
+                'collected_by' => $p->collectedBy ? [
+                    'id' => $p->collectedBy->id,
+                    'name' => $p->collectedBy->name,
+                ] : null,
+                'notes' => $p->notes,
+            ])->values()->all(),
+        ];
     }
 }

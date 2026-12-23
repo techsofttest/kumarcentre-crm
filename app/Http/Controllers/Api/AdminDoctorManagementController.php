@@ -57,6 +57,7 @@ class AdminDoctorManagementController extends Controller
             'email' => ['nullable', 'email', 'max:255'],
             'mobile_number' => ['nullable', 'string', 'max:20'],
             'default_appointment_duration' => ['required', 'integer', 'min:5', 'max:120'],
+            'consultation_fee' => ['nullable', 'numeric', 'min:0', 'max:999999.99'],
             'public_profile_description' => ['nullable', 'string', 'max:1000'],
             'is_active' => ['boolean'],
             'show_on_public_booking' => ['boolean'],
@@ -66,9 +67,9 @@ class AdminDoctorManagementController extends Controller
             $doc = Doctor::create([
                 'name' => trim($validated['name']),
                 'specialization_id' => $validated['specialization_id'],
-                'email' => $validated['email'] ?? null,
                 'mobile_number' => $validated['mobile_number'] ?? null,
                 'default_appointment_duration' => $validated['default_appointment_duration'],
+                'consultation_fee' => number_format(round((float) ($validated['consultation_fee'] ?? 0), 2), 2, '.', ''),
                 'public_profile_description' => $validated['public_profile_description'] ?? null,
                 'is_active' => $validated['is_active'] ?? true,
                 'show_on_public_booking' => $validated['show_on_public_booking'] ?? true,
@@ -114,10 +115,16 @@ class AdminDoctorManagementController extends Controller
             'email' => ['nullable', 'email', 'max:255'],
             'mobile_number' => ['nullable', 'string', 'max:20'],
             'default_appointment_duration' => ['sometimes', 'required', 'integer', 'min:5', 'max:120'],
+            'consultation_fee' => ['sometimes', 'required', 'numeric', 'min:0', 'max:999999.99'],
             'public_profile_description' => ['nullable', 'string', 'max:1000'],
             'is_active' => ['boolean'],
             'show_on_public_booking' => ['boolean'],
         ]);
+
+        unset($validated['email']);
+        if (array_key_exists('consultation_fee', $validated)) {
+            $validated['consultation_fee'] = number_format(round((float) $validated['consultation_fee'], 2), 2, '.', '');
+        }
 
         $doctor->update($validated);
 
@@ -261,16 +268,10 @@ class AdminDoctorManagementController extends Controller
      */
     private function matchDoctorUser(Doctor $doctor, Collection $doctorUsers): ?User
     {
-        if ($doctor->email) {
-            $exact = $doctorUsers->first(fn (User $u) => strcasecmp($u->email, $doctor->email) === 0);
-            if ($exact) {
-                return $exact;
-            }
-
-            $withoutDr = preg_replace('/^dr\./i', '', $doctor->email);
-            $noPrefix = $doctorUsers->first(fn (User $u) => strcasecmp($u->email, $withoutDr) === 0);
-            if ($noPrefix) {
-                return $noPrefix;
+        if ($doctor->user_id) {
+            $linked = $doctorUsers->firstWhere('id', $doctor->user_id);
+            if ($linked) {
+                return $linked;
             }
         }
 

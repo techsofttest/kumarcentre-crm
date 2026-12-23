@@ -28,7 +28,8 @@ Route::prefix('v1')->group(function () {
     Route::prefix('public')->group(function () {
         Route::get('/doctors', [PublicBookingController::class, 'doctors']);
         Route::get('/doctors/{id}/slots', [PublicBookingController::class, 'slots']);
-        Route::post('/verify-file-number', [PublicBookingController::class, 'verifyFileNumber']);
+        Route::post('/verify-file-number', [PublicBookingController::class, 'verifyFileNumber'])->middleware('throttle:20,1');
+        Route::post('/patients/lookup', [PublicBookingController::class, 'lookupPatient'])->middleware('throttle:20,1');
         Route::post('/bookings', [PublicBookingController::class, 'store'])->middleware('throttle:10,1');
     });
 
@@ -49,8 +50,12 @@ Route::prefix('v1')->group(function () {
         // Receptionist Module
         Route::prefix('receptionist')->middleware('role:admin,receptionist')->group(function () {
             Route::get('/doctors', [ReceptionistAppointmentController::class, 'doctors']);
+            Route::get('/doctors/{id}/slots', [ReceptionistAppointmentController::class, 'doctorSlots']);
             Route::get('/appointments', [ReceptionistAppointmentController::class, 'index']);
             Route::post('/appointments', [ReceptionistAppointmentController::class, 'store']);
+            Route::get('/appointments/{id}/payments', [ReceptionistAppointmentController::class, 'payments']);
+            Route::get('/consultation-collections/today', [ReceptionistAppointmentController::class, 'todaysCollectionSummary']);
+            Route::get('/consultation-ledger', [ReceptionistAppointmentController::class, 'consultationLedger']);
             Route::patch('/appointments/{id}/confirm', [ReceptionistAppointmentController::class, 'confirm']);
             Route::get('/appointments/{id}/check-in-eligibility', [ReceptionistAppointmentController::class, 'checkInEligibility']);
             Route::post('/appointments/{id}/check-in', [ReceptionistAppointmentController::class, 'checkIn']);
@@ -90,7 +95,7 @@ Route::prefix('v1')->group(function () {
             Route::put('/{id}', [PatientController::class, 'update']);
         });
 
-        // Physiotherapist Module
+        // Physiotherapist Clinical Module
         Route::prefix('physiotherapist')->middleware('role:admin,receptionist,physiotherapist')->group(function () {
             Route::get('/dashboard', [PhysiotherapistController::class, 'dashboard']);
             Route::get('/appointments', [PhysioAppointmentController::class, 'index']);
@@ -102,14 +107,18 @@ Route::prefix('v1')->group(function () {
             Route::post('/referrals/{id}/complete-treatment', [PhysiotherapistController::class, 'completeTreatment']);
             Route::post('/referrals/{id}/close', [PhysiotherapistController::class, 'closeReferral']);
             Route::post('/referrals/{id}/cancel', [PhysiotherapistController::class, 'cancelReferral']);
-            Route::post('/referrals/{id}/billing-plan', [ReceptionistReferralController::class, 'configureBillingPlan']);
-            Route::post('/payments', [PhysiotherapistController::class, 'recordPayment']);
-            Route::get('/ledger', [PhysiotherapistController::class, 'ledger']);
             Route::get('/reports', [PhysiotherapistController::class, 'reports']);
 
             // Legacy backward-compatibility endpoints
             Route::get('/queue', [PhysiotherapistController::class, 'queue']);
             Route::post('/sessions/{id}/complete', [PhysiotherapistController::class, 'completeSession']);
+        });
+
+        // Physiotherapy Financial Endpoints (Admin & Receptionist only)
+        Route::prefix('physiotherapist')->middleware('role:admin,receptionist')->group(function () {
+            Route::post('/referrals/{id}/billing-plan', [ReceptionistReferralController::class, 'configureBillingPlan']);
+            Route::post('/payments', [PhysiotherapistController::class, 'recordPayment']);
+            Route::get('/ledger', [PhysiotherapistController::class, 'ledger']);
         });
 
         // Physiotherapy Check-in & Session Start

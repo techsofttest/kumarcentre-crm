@@ -73,7 +73,9 @@ test('admin and receptionist can access shared receptionist routes while physiot
     $this->actingAs($physio)->getJson('/api/v1/receptionist/appointments')->assertStatus(403);
 });
 
-test('physiotherapist can record payments on assigned referrals but is blocked on unassigned referrals', function () {
+test('physiotherapist is blocked from recording payments on assigned and unassigned referrals while receptionist and admin can', function () {
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'is_active' => true]);
+    $receptionist = User::factory()->create(['role' => UserRole::Receptionist, 'is_active' => true]);
     $physioA = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
     $physioB = User::factory()->create(['role' => UserRole::Physiotherapist, 'is_active' => true]);
     $patient = Patient::create([
@@ -106,7 +108,7 @@ test('physiotherapist can record payments on assigned referrals but is blocked o
             'amount' => 1000,
             'payment_method' => 'cash',
         ])
-        ->assertCreated();
+        ->assertStatus(403);
 
     $this->actingAs($physioA)
         ->postJson('/api/v1/physiotherapist/payments', [
@@ -115,6 +117,22 @@ test('physiotherapist can record payments on assigned referrals but is blocked o
             'payment_method' => 'cash',
         ])
         ->assertStatus(403);
+
+    $this->actingAs($receptionist)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $refA->id,
+            'amount' => 1000,
+            'payment_method' => 'cash',
+        ])
+        ->assertCreated();
+
+    $this->actingAs($admin)
+        ->postJson('/api/v1/physiotherapist/payments', [
+            'referral_id' => $refB->id,
+            'amount' => 1000,
+            'payment_method' => 'cash',
+        ])
+        ->assertCreated();
 });
 
 test('receptionist can access admin dashboard stats while doctor and physio are blocked and admin-only routes stay restricted', function () {

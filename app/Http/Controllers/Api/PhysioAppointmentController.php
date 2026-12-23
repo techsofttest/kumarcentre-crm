@@ -52,15 +52,19 @@ class PhysioAppointmentController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $query = PhysioAppointment::with([
+        $isPhysio = $user->isPhysiotherapist();
+
+        $query = PhysioAppointment::with(array_values(array_filter([
             'patient:id,name,file_number,mobile_number',
             'referral:id,referral_number,status,treatment_instructions,clinical_remarks,assigned_physio_id',
-            'referral.billingPlan',
+            ! $isPhysio ? 'referral.billingPlan' : null,
             'physiotherapist:id,name',
-            'session:id,physio_appointment_id,session_number,status,started_at,completed_at,charge_amount',
-        ]);
+            $isPhysio
+                ? 'session:id,physio_appointment_id,session_number,status,started_at,completed_at'
+                : 'session:id,physio_appointment_id,session_number,status,started_at,completed_at,charge_amount',
+        ])));
 
-        if ($user->isPhysiotherapist()) {
+        if ($isPhysio) {
             $query->where('physiotherapist_id', $user->id);
         }
 
@@ -90,7 +94,7 @@ class PhysioAppointmentController extends Controller
             ->paginate(50);
 
         return response()->json([
-            'data' => collect($appointments->items())->map(fn (PhysioAppointment $a) => $this->formatAppointment($a)),
+            'data' => collect($appointments->items())->map(fn (PhysioAppointment $a) => $this->formatAppointment($a, $isPhysio)),
             'meta' => [
                 'current_page' => $appointments->currentPage(),
                 'last_page' => $appointments->lastPage(),
@@ -311,7 +315,9 @@ class PhysioAppointmentController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $appointment = PhysioAppointment::with(['referral.billingPlan', 'session'])->findOrFail($id);
+        $appointment = PhysioAppointment::with(
+            $user->isPhysiotherapist() ? ['referral', 'session'] : ['referral.billingPlan', 'session']
+        )->findOrFail($id);
 
         if ($user->isPhysiotherapist() && $appointment->physiotherapist_id !== null && $appointment->physiotherapist_id !== $user->id) {
             return response()->json(['message' => 'Unauthorized access to this appointment.'], 403);
@@ -345,7 +351,18 @@ class PhysioAppointmentController extends Controller
 
         return response()->json([
             'message' => "Treatment Session #{$session->session_number} started.",
-            'session' => $session,
+            'session' => $user->isPhysiotherapist()
+                ? [
+                    'id' => $session->id,
+                    'referral_id' => $session->referral_id,
+                    'physio_appointment_id' => $session->physio_appointment_id,
+                    'session_number' => $session->session_number,
+                    'physiotherapist_id' => $session->physiotherapist_id,
+                    'started_by' => $session->started_by,
+                    'started_at' => $session->started_at,
+                    'status' => $session->status?->value ?? $session->status,
+                ]
+                : $session,
             'appointment_status' => PhysioAppointmentStatus::InProgress->value,
         ], 201);
     }
@@ -371,9 +388,9 @@ class PhysioAppointmentController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function formatAppointment(PhysioAppointment $a): array
+    private function formatAppointment(PhysioAppointment $a, bool $excludeFinancial = false): array
     {
-        return [
+        $payload = [
             'id' => $a->id,
             'appointment_number' => $a->appointment_number,
             'referral_id' => $a->referral_id,
@@ -381,7 +398,6 @@ class PhysioAppointmentController extends Controller
             'referral_status' => $a->referral?->status?->value,
             'treatment_instructions' => $a->referral?->treatment_instructions,
             'clinical_remarks' => $a->referral?->clinical_remarks,
-            'billing_type' => $a->referral?->billingPlan?->billing_type?->value,
             'patient_id' => $a->patient_id,
             'patient_name' => $a->patient?->name,
             'patient_file_number' => $a->patient?->file_number,
@@ -401,12 +417,19 @@ class PhysioAppointmentController extends Controller
             'cancellation_reason' => $a->cancellation_reason,
             'no_show_reason' => $a->no_show_reason,
             'notes' => $a->notes,
-            'session' => $a->session ? [
+            'session' => $a->session ? array_merge([
                 'id' => $a->session->id,
                 'session_number' => $a->session->session_number,
                 'status' => $a->session->status->value,
+            ], $excludeFinancial ? [] : [
                 'charge_amount' => $a->session->charge_amount !== null ? (float) $a->session->charge_amount : null,
-            ] : null,
+            ]) : null,
         ];
+
+        if (! $excludeFinancial) {
+            $payload['billing_type'] = $a->referral?->billingPlan?->billing_type?->value;
+        }
+
+        return $payload;
     }
 }

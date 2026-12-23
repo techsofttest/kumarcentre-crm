@@ -19,6 +19,7 @@ class Patient extends Model
         'email',
         'file_number',
         'date_of_birth',
+        'age',
         'gender',
         'registration_date',
         'notes',
@@ -31,6 +32,7 @@ class Patient extends Model
      */
     protected $casts = [
         'date_of_birth' => 'date:Y-m-d',
+        'age' => 'integer',
         'registration_date' => 'date:Y-m-d',
     ];
 
@@ -48,6 +50,10 @@ class Patient extends Model
      */
     public function getAgeAttribute(): ?int
     {
+        if (array_key_exists('age', $this->attributes) && $this->attributes['age'] !== null) {
+            return (int) $this->attributes['age'];
+        }
+
         return $this->date_of_birth?->age;
     }
 

@@ -7,9 +7,12 @@ use App\Http\Controllers\Controller;
 use App\Models\Appointment;
 use App\Models\Patient;
 use App\Models\User;
+use App\Rules\ValidPhoneNumber;
 use App\Services\PatientService;
+use App\Support\PhoneNumber;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class PatientController extends Controller
 {
@@ -196,15 +199,21 @@ class PatientController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'mobile_number' => ['required', 'string', 'max:20'],
-            'alternate_contact_number' => ['nullable', 'string', 'max:20'],
+            'country_code' => ['nullable', 'string', Rule::in(PhoneNumber::supportedCodes())],
+            'mobile_number' => ['required', 'string', new ValidPhoneNumber($request->input('country_code'))],
+            'alternate_country_code' => ['nullable', 'string', Rule::in(PhoneNumber::supportedCodes())],
+            'alternate_contact_number' => ['nullable', 'string', new ValidPhoneNumber($request->input('alternate_country_code'))],
             'email' => ['nullable', 'email', 'max:255'],
             'date_of_birth' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
             'gender' => ['nullable', 'in:M,F,O'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $this->patientService->update($patient, $validated);
+        $validated['mobile_number'] = PhoneNumber::normalize($validated['mobile_number'], $validated['country_code'] ?? null);
+        $validated['alternate_contact_number'] = PhoneNumber::normalize($validated['alternate_contact_number'] ?? null, $validated['alternate_country_code'] ?? null);
+        unset($validated['country_code'], $validated['alternate_country_code']);
+
+        $patient = $this->patientService->update($patient, $validated);
 
         return response()->json([
             'message' => 'Patient updated successfully.',

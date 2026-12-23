@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Patient;
+use App\Support\PhoneNumber;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -10,30 +11,15 @@ class PatientLookupService
 {
     /**
      * Normalize a mobile number to a digits-only string for comparison.
-     * Strips spaces, hyphens, parentheses and an optional leading + sign.
-     * Strips a leading country code when the number is longer than 10 digits,
-     * keeping the last 10 digits (the local subscriber number) for matching.
-     *
-     * We deliberately do NOT enforce a single country code because family
-     * members may share a number and numbers from different countries may be
-     * registered. The last-10-digit strategy gives reliable partial matches
-     * without assuming a specific prefix.
+     * Strips non-digit characters while preserving variable length.
      */
     public function normalizeMobile(string $raw): string
     {
-        // Strip everything except digits
-        $digits = preg_replace('/\D/', '', $raw);
-
-        // If longer than 10 digits, drop leading digits to get the last 10
-        if (strlen($digits) > 10) {
-            $digits = substr($digits, -10);
-        }
-
-        return $digits;
+        return preg_replace('/\D/', '', $raw) ?? '';
     }
 
     /**
-     * Find patients by file number (exact) or mobile number (normalized tail match).
+     * Find patients by file number (exact) or mobile number (normalized & legacy bare match).
      * Returns a Collection; callers decide what to do with 0, 1, or many results.
      *
      * @return Collection<int, Patient>
@@ -46,25 +32,16 @@ class PatientLookupService
             return new Collection;
         }
 
-        $normalized = $this->normalizeMobile($identifier);
-        $isSqlite = DB::connection()->getDriverName() === 'sqlite';
+        $candidates = PhoneNumber::candidateMatches($identifier);
 
         return Patient::query()
-            ->where(function ($q) use ($identifier, $normalized, $isSqlite) {
+            ->where(function ($q) use ($identifier, $candidates) {
                 // Exact file-number match
                 $q->where('file_number', $identifier);
 
-                // Mobile tail match: last N digits of stored number match tail of input
-                if ($normalized !== '') {
-                    if ($isSqlite) {
-                        $q->orWhere('mobile_number', 'LIKE', "%{$normalized}");
-                    } else {
-                        $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
-                        $q->orWhereRaw(
-                            "RIGHT({$cleanMobile}, ?) = ?",
-                            [strlen($normalized), $normalized]
-                        );
-                    }
+                // Mobile match across normalized (+91...) and legacy bare numbers
+                if ($candidates !== []) {
+                    $q->orWhereIn('mobile_number', $candidates);
                 }
             })
             ->limit(10)
@@ -79,19 +56,30 @@ class PatientLookupService
     public function searchByMobile(string $query): Collection
     {
         $raw = trim($query);
-        $digits = preg_replace('/\D/', '', $raw);
+        $parts = str_starts_with($raw, '+')
+            ? PhoneNumber::extractParts($raw)
+            : ['country_code' => PhoneNumber::DEFAULT_COUNTRY_CODE, 'national_number' => $this->normalizeMobile($raw)];
+
+        $digits = $parts['national_number'];
 
         if ($digits === '') {
             return new Collection;
         }
 
-        return Patient::query()
-            ->where(function ($q) use ($digits) {
-                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
-                $cleanAlt = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(alternate_contact_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+        $isSqlite = DB::connection()->getDriverName() === 'sqlite';
 
-                $q->whereRaw("{$cleanMobile} LIKE ?", ["%{$digits}%"])
-                    ->orWhereRaw("{$cleanAlt} LIKE ?", ["%{$digits}%"]);
+        return Patient::query()
+            ->where(function ($q) use ($digits, $isSqlite) {
+                if ($isSqlite) {
+                    $q->where('mobile_number', 'LIKE', "%{$digits}%")
+                        ->orWhere('alternate_contact_number', 'LIKE', "%{$digits}%");
+                } else {
+                    $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '(', ''), ')', '')";
+                    $cleanAlt = "REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(alternate_contact_number, ''), ' ', ''), '-', ''), '(', ''), ')', '')";
+
+                    $q->whereRaw("{$cleanMobile} LIKE ?", ["%{$digits}%"])
+                        ->orWhereRaw("{$cleanAlt} LIKE ?", ["%{$digits}%"]);
+                }
             })
             ->limit(10)
             ->get();
@@ -130,32 +118,32 @@ class PatientLookupService
     }
 
     /**
-     * Find possible duplicate patients by mobile number.
+     * Find possible duplicate patients by mobile number (supports normalized +91... and legacy bare records).
      *
      * @return Collection<int, Patient>
      */
-    public function findByMobile(string $mobile, ?int $excludePatientId = null): Collection
+    public function findByMobile(string $mobile, ?int $excludePatientId = null, ?string $countryCode = null): Collection
     {
-        $normalized = $this->normalizeMobile($mobile);
+        $candidates = PhoneNumber::candidateMatches($mobile, $countryCode);
 
-        if ($normalized === '') {
+        if ($candidates === []) {
             return new Collection;
         }
 
         $isSqlite = DB::connection()->getDriverName() === 'sqlite';
 
         return Patient::query()
-            ->when($isSqlite, function ($q) use ($normalized) {
-                $q->where('mobile_number', 'LIKE', "%{$normalized}");
-            }, function ($q) use ($normalized) {
-                $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
-                $q->whereRaw(
-                    "RIGHT({$cleanMobile}, ?) = ?",
-                    [strlen($normalized), $normalized]
-                );
+            ->where(function ($q) use ($candidates, $isSqlite) {
+                $q->whereIn('mobile_number', $candidates);
+
+                if (! $isSqlite) {
+                    $cleanMobile = "REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(mobile_number, ''), ' ', ''), '-', ''), '(', ''), ')', '')";
+                    $placeholders = implode(', ', array_fill(0, count($candidates), '?'));
+                    $q->orWhereRaw("{$cleanMobile} IN ({$placeholders})", $candidates);
+                }
             })
             ->when($excludePatientId, fn ($q) => $q->where('id', '!=', $excludePatientId))
-            ->limit(5)
+            ->limit(10)
             ->get();
     }
 }

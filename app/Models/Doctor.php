@@ -20,6 +20,7 @@ class Doctor extends Model
         'mobile_number',
         'profile_photo',
         'default_appointment_duration',
+        'consultation_fee',
         'public_profile_description',
         'is_active',
         'show_on_public_booking',
@@ -31,6 +32,7 @@ class Doctor extends Model
             'is_active' => 'boolean',
             'show_on_public_booking' => 'boolean',
             'default_appointment_duration' => 'integer',
+            'consultation_fee' => 'decimal:2',
         ];
     }
 

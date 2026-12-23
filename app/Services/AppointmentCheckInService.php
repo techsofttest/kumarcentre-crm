@@ -2,7 +2,11 @@
 
 namespace App\Services;
 
+use App\Enums\AppointmentCollectionStage;
+use App\Enums\AppointmentPaymentStatus;
 use App\Enums\AppointmentStatus;
+use App\Enums\AppointmentType;
+use App\Enums\PaymentMethod;
 use App\Models\Appointment;
 use App\Models\User;
 use Carbon\Carbon;
@@ -14,7 +18,8 @@ class AppointmentCheckInService
     public const LATE_CHECK_IN_WARNING = 'The scheduled appointment time has passed. Are you sure you want to check in this patient?';
 
     public function __construct(
-        private readonly AppointmentStatusService $statusService
+        private readonly AppointmentStatusService $statusService,
+        private readonly AppointmentPaymentService $paymentService
     ) {}
 
     /**
@@ -98,37 +103,41 @@ class AppointmentCheckInService
             $tz
         );
 
+        $paymentSummary = $this->buildPaymentEligibility($appointment);
+
         if ($current->lte($scheduledStart)) {
-            return [
+            return array_merge([
                 'eligible' => true,
                 'reason' => null,
                 'check_in_type' => 'on_time',
                 'requires_late_confirmation' => false,
                 'warning_message' => null,
-            ];
+            ], $paymentSummary);
         }
 
-        return [
+        return array_merge([
             'eligible' => true,
             'reason' => null,
             'check_in_type' => 'late',
             'requires_late_confirmation' => true,
             'warning_message' => self::LATE_CHECK_IN_WARNING,
-        ];
+        ], $paymentSummary);
     }
 
     /**
-     * Perform atomic check-in for an appointment inside a database transaction with row locking.
+     * Perform atomic check-in (and consultation payment if pending) inside a database transaction with row locking.
      *
-     * @return array{requires_confirmation: bool, check_in_type: string|null, warning_message: string|null, appointment: Appointment}
+     * @param  array{payment_method?: string|null, reference_number?: string|null, idempotency_key?: string|null, notes?: string|null}|null  $paymentData
+     * @return array{requires_confirmation: bool, check_in_type: string|null, warning_message: string|null, requires_payment: bool, appointment: Appointment}
      */
     public function checkIn(
         int $appointmentId,
         ?User $actor,
         bool $confirmLate = false,
-        ?string $remarks = null
+        ?string $remarks = null,
+        ?array $paymentData = null
     ): array {
-        return DB::transaction(function () use ($appointmentId, $actor, $confirmLate, $remarks) {
+        return DB::transaction(function () use ($appointmentId, $actor, $confirmLate, $remarks, $paymentData) {
             /** @var Appointment $appointment */
             $appointment = Appointment::whereKey($appointmentId)->lockForUpdate()->firstOrFail();
 
@@ -145,8 +154,41 @@ class AppointmentCheckInService
                     'requires_confirmation' => true,
                     'check_in_type' => 'late',
                     'warning_message' => $eligibility['warning_message'],
-                    'appointment' => $appointment,
+                    'requires_payment' => $eligibility['requires_payment'],
+                    'appointment' => $appointment->loadMissing('payments.collectedBy:id,name'),
                 ];
+            }
+
+            $requiresPayment = $appointment->requiresConsultationPayment();
+
+            if ($requiresPayment) {
+                if (empty($paymentData['payment_method'])) {
+                    throw ValidationException::withMessages([
+                        'payment_method' => ['Full consultation fee payment is required before completing check-in.'],
+                    ]);
+                }
+
+                if (! $actor) {
+                    throw ValidationException::withMessages([
+                        'collector' => ['Authenticated collecting staff user is required to record payment.'],
+                    ]);
+                }
+
+                $this->paymentService->recordConsultationPayment(
+                    appointment: $appointment,
+                    collector: $actor,
+                    stage: AppointmentCollectionStage::CheckIn,
+                    paymentMethod: PaymentMethod::from($paymentData['payment_method']),
+                    referenceNumber: $paymentData['reference_number'] ?? null,
+                    idempotencyKey: $paymentData['idempotency_key'] ?? null,
+                    notes: $paymentData['notes'] ?? null
+                );
+
+                $appointment->refresh();
+            } elseif ($paymentData !== null && ! empty($paymentData['payment_method'])) {
+                throw ValidationException::withMessages([
+                    'payment' => ['Consultation payment is not required or has already been collected for this appointment.'],
+                ]);
             }
 
             $cleanRemarks = $remarks !== null && trim($remarks) !== '' ? trim($remarks) : null;
@@ -168,9 +210,36 @@ class AppointmentCheckInService
                 'requires_confirmation' => false,
                 'check_in_type' => $eligibility['check_in_type'],
                 'warning_message' => null,
-                'appointment' => $appointment->fresh(['checkedInBy:id,name']),
+                'requires_payment' => false,
+                'appointment' => $appointment->fresh(['checkedInBy:id,name', 'payments.collectedBy:id,name']),
             ];
         });
+    }
+
+    /**
+     * Build payment context for check-in eligibility responses.
+     *
+     * @return array{appointment_type: string, consultation_fee: string, paid_amount: string, outstanding_amount: string, payment_status: string, payment_status_label: string, requires_payment: bool}
+     */
+    private function buildPaymentEligibility(Appointment $appointment): array
+    {
+        $isEligibleType = $appointment->appointment_type === AppointmentType::NewRegistration;
+        $fee = $isEligibleType ? max(0.0, round((float) $appointment->consultation_fee, 2)) : 0.0;
+        $paid = $isEligibleType ? max(0.0, round((float) $appointment->paid_amount, 2)) : 0.0;
+        $paymentStatus = $appointment->payment_status ?? ($fee > 0 ? AppointmentPaymentStatus::Pending : AppointmentPaymentStatus::NotRequired);
+        $outstanding = $isEligibleType && $paymentStatus === AppointmentPaymentStatus::Pending
+            ? max(0.0, round($fee - $paid, 2))
+            : 0.0;
+
+        return [
+            'appointment_type' => $appointment->appointment_type?->value ?? (string) $appointment->appointment_type,
+            'consultation_fee' => number_format($fee, 2, '.', ''),
+            'paid_amount' => number_format($paid, 2, '.', ''),
+            'outstanding_amount' => number_format($outstanding, 2, '.', ''),
+            'payment_status' => $paymentStatus->value,
+            'payment_status_label' => $paymentStatus->label(),
+            'requires_payment' => $appointment->requiresConsultationPayment(),
+        ];
     }
 
     /**

@@ -2,22 +2,28 @@
 
 namespace App\Services;
 
+use App\Enums\AppointmentCollectionStage;
 use App\Enums\AppointmentStatus;
+use App\Enums\AppointmentType;
+use App\Enums\PaymentMethod;
 use App\Enums\ReminderResponse;
 use App\Models\Appointment;
 use App\Models\AppointmentStatusHistory;
 use App\Models\Doctor;
+use App\Models\User;
 use App\Models\WhatsAppMessageLog;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class AppointmentService
 {
     public function __construct(
         private readonly AppointmentReferenceService $referenceService,
         private readonly AppointmentAvailabilityService $availabilityService,
-        private readonly AppointmentStatusService $statusService
+        private readonly AppointmentStatusService $statusService,
+        private readonly AppointmentPaymentService $paymentService
     ) {}
 
     /**
@@ -31,6 +37,7 @@ class AppointmentService
      *     start_time: string,
      *     end_time: string,
      *     internal_notes?: string|null,
+     *     patient_notes?: string|null,
      * } $data
      */
     public function create(array $data): Appointment
@@ -57,6 +64,8 @@ class AppointmentService
             }
 
             $reference = $this->referenceService->generate();
+            $appointmentType = AppointmentType::from($data['appointment_type']);
+            $billing = $this->paymentService->resolveInitialBilling($doctor, $appointmentType);
 
             $appointment = Appointment::create([
                 'reference' => $reference,
@@ -66,9 +75,13 @@ class AppointmentService
                 'appointment_date' => $date->toDateString(),
                 'start_time' => $data['start_time'],
                 'end_time' => $data['end_time'],
+                'consultation_fee' => $billing['consultation_fee'],
+                'payment_status' => $billing['payment_status'],
+                'paid_amount' => $billing['paid_amount'],
                 'status' => AppointmentStatus::PendingConfirmation->value,
                 'reminder_response' => ReminderResponse::NotApplicable->value,
                 'internal_notes' => $data['internal_notes'] ?? null,
+                'patient_notes' => $data['patient_notes'] ?? null,
                 'created_by' => Auth::id(),
             ]);
 
@@ -125,6 +138,8 @@ class AppointmentService
             }
 
             $reference = $this->referenceService->generate();
+            $appointmentType = AppointmentType::from($data['appointment_type']);
+            $billing = $this->paymentService->resolveInitialBilling($doctor, $appointmentType);
 
             $appointment = Appointment::create([
                 'reference' => $reference,
@@ -135,6 +150,9 @@ class AppointmentService
                 'appointment_date' => $date->toDateString(),
                 'start_time' => $data['start_time'],
                 'end_time' => $data['end_time'],
+                'consultation_fee' => $billing['consultation_fee'],
+                'payment_status' => $billing['payment_status'],
+                'paid_amount' => $billing['paid_amount'],
                 'status' => AppointmentStatus::Confirmed->value,
                 'reminder_response' => ReminderResponse::NotApplicable->value,
                 'internal_notes' => $data['internal_notes'] ?? null,
@@ -142,6 +160,41 @@ class AppointmentService
                 'confirmed_by' => $userId,
                 'confirmed_at' => Carbon::now(),
             ]);
+
+            if (! empty($data['collect_payment'])) {
+                if ($appointmentType !== AppointmentType::NewRegistration) {
+                    throw ValidationException::withMessages([
+                        'collect_payment' => ['Consultation payment collection is only permitted for New Registration appointments.'],
+                    ]);
+                }
+
+                if ((float) $billing['consultation_fee'] > 0) {
+                    if (empty($data['payment_method'])) {
+                        throw ValidationException::withMessages([
+                            'payment_method' => ['Payment method is required when collecting consultation fee at booking.'],
+                        ]);
+                    }
+
+                    $collector = $userId ? User::findOrFail($userId) : null;
+                    if (! $collector) {
+                        throw ValidationException::withMessages([
+                            'collector' => ['Authenticated collecting staff user is required to record payment.'],
+                        ]);
+                    }
+
+                    $this->paymentService->recordConsultationPayment(
+                        appointment: $appointment,
+                        collector: $collector,
+                        stage: AppointmentCollectionStage::Booking,
+                        paymentMethod: PaymentMethod::from($data['payment_method']),
+                        referenceNumber: $data['payment_reference'] ?? null,
+                        idempotencyKey: $data['idempotency_key'] ?? null,
+                        notes: $data['payment_notes'] ?? null
+                    );
+
+                    $appointment->refresh();
+                }
+            }
 
             AppointmentStatusHistory::create([
                 'appointment_id' => $appointment->id,

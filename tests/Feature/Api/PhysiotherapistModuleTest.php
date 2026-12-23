@@ -175,9 +175,16 @@ test('4. physiotherapist starts and completes a session without collecting payme
 
     $completeRes->assertOk()
         ->assertJsonPath('session.status', 'completed')
-        ->assertJsonPath('session.charge_amount', 1000);
+        ->assertJsonMissingPath('session.charge_amount');
 
-    // Check referral details: outstanding balance is 1000, payment status is Unpaid
+    // Physiotherapist referral details exclude financial data
+    $physioDetail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->assertOk()->json();
+    expect($physioDetail)->not->toHaveKey('financial_summary')
+        ->and($physioDetail)->not->toHaveKey('billing_plan')
+        ->and($physioDetail)->not->toHaveKey('ledger');
+
+    // Check referral details as receptionist: outstanding balance is 1000, payment status is Unpaid
+    Sanctum::actingAs($this->receptionist);
     $detail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
     expect($detail['financial_summary']['total_charges'])->toEqual(1000)
         ->and($detail['financial_summary']['total_payments'])->toEqual(0)
@@ -259,11 +266,16 @@ test('6 & 7. package billing generates one package charge and sessions are consu
         ->get();
     expect($sessionCharges)->toHaveCount(0);
 
-    // Verify session consumption: 2 completed, 3 remaining
+    // Verify session consumption for physiotherapist without financial data: 2 completed, 3 remaining
+    $physioDetail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
+    expect($physioDetail['treatment_plan']['sessions_completed'])->toBe(2)
+        ->and($physioDetail['treatment_plan']['sessions_remaining'])->toBe(3)
+        ->and($physioDetail)->not->toHaveKey('financial_summary');
+
+    // Receptionist still sees financial summary
+    Sanctum::actingAs($this->receptionist);
     $detail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
-    expect($detail['treatment_plan']['sessions_completed'])->toBe(2)
-        ->and($detail['treatment_plan']['sessions_remaining'])->toBe(3)
-        ->and($detail['financial_summary']['total_charges'])->toEqual(4000);
+    expect($detail['financial_summary']['total_charges'])->toEqual(4000);
 });
 
 test('8. advance payment and partial payments recorded by receptionist and physio appear in same ledger and auto-allocate', function () {
@@ -304,6 +316,7 @@ test('8. advance payment and partial payments recorded by receptionist and physi
 
     // Advance credit of ₹1,000 should automatically be allocated to the ₹1,000 charge!
     // Total charges = 1000, Total payments = 2000, Balance = 0, Remaining credit = 1000
+    Sanctum::actingAs($this->receptionist);
     $detailAfterS1 = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
     expect($detailAfterS1['financial_summary']['total_charges'])->toEqual(1000)
         ->and($detailAfterS1['financial_summary']['total_payments'])->toEqual(2000)
@@ -311,12 +324,14 @@ test('8. advance payment and partial payments recorded by receptionist and physi
         ->and($detailAfterS1['financial_summary']['available_advance_credit'])->toEqual(1000);
 
     // 3. Physio completes Session 2 (charge ₹1,000)
+    Sanctum::actingAs($this->physioA);
     $s2 = $this->postJson("/api/v1/physiotherapist/referrals/{$created['id']}/start-session")->json('session.id');
     $this->postJson("/api/v1/physiotherapist/treatment-sessions/{$s2}/complete", [
         'treatment_performed' => 'Hamstring stretch and balance board',
     ])->assertOk();
 
     // Total charges = 2000, Total payments = 2000, Balance = 0, Credit = 0
+    Sanctum::actingAs($this->receptionist);
     $detailAfterS2 = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
     expect($detailAfterS2['financial_summary']['total_charges'])->toEqual(2000)
         ->and($detailAfterS2['financial_summary']['total_payments'])->toEqual(2000)
@@ -325,20 +340,29 @@ test('8. advance payment and partial payments recorded by receptionist and physi
         ->and($detailAfterS2['financial_summary']['payment_status'])->toBe('Paid');
 
     // 4. Physio completes Session 3 (charge ₹1,000)
+    Sanctum::actingAs($this->physioA);
     $s3 = $this->postJson("/api/v1/physiotherapist/referrals/{$created['id']}/start-session")->json('session.id');
     $this->postJson("/api/v1/physiotherapist/treatment-sessions/{$s3}/complete", [
         'treatment_performed' => 'Stationary cycling and resistance band',
     ])->assertOk();
 
-    // Now balance = 1000 unpaid!
-    // 5. Physio records partial payment of ₹500 directly in clinic
-    $physioPayRes = $this->postJson('/api/v1/physiotherapist/payments', [
+    // Physio is forbidden from recording payment
+    $this->postJson('/api/v1/physiotherapist/payments', [
         'referral_id' => $created['id'],
         'amount' => 500,
         'payment_method' => 'cash',
-        'notes' => 'Partial cash paid to therapist',
+    ])->assertStatus(403);
+
+    // Now balance = 1000 unpaid!
+    // 5. Receptionist records partial payment of ₹500
+    Sanctum::actingAs($this->receptionist);
+    $receptionistPayRes = $this->postJson('/api/v1/physiotherapist/payments', [
+        'referral_id' => $created['id'],
+        'amount' => 500,
+        'payment_method' => 'cash',
+        'notes' => 'Partial cash paid at desk',
     ]);
-    $physioPayRes->assertCreated();
+    $receptionistPayRes->assertCreated();
 
     // Final ledger check: Total charges = 3000, Total payments = 2500, Outstanding = 500, Status = Partial
     $finalDetail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
@@ -407,7 +431,13 @@ test('10. closing a referral does not settle outstanding balances', function () 
         ->assertOk()
         ->assertJsonPath('status', 'closed');
 
-    // Verify financial balances remain accessible and unpaid
+    // Physiotherapist sees closed status without financial balances
+    $physioDetail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
+    expect($physioDetail['referral']['status'])->toBe('closed')
+        ->and($physioDetail)->not->toHaveKey('financial_summary');
+
+    // Verify financial balances remain accessible and unpaid for receptionist
+    Sanctum::actingAs($this->receptionist);
     $detail = $this->getJson("/api/v1/physiotherapist/referrals/{$created['id']}")->json();
     expect($detail['referral']['status'])->toBe('closed')
         ->and($detail['financial_summary']['total_charges'])->toEqual(5000)

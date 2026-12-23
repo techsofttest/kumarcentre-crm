@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Patient;
+use Carbon\Carbon;
 
 class PatientService
 {
@@ -76,6 +77,10 @@ class PatientService
             $data['registration_date'] = now()->toDateString();
         }
 
+        if (! empty($data['date_of_birth']) && ! array_key_exists('age', $data)) {
+            $data['age'] = Carbon::parse($data['date_of_birth'])->age;
+        }
+
         return Patient::create($data);
     }
 
@@ -86,6 +91,10 @@ class PatientService
      */
     public function update(Patient $patient, array $data): Patient
     {
+        if (! empty($data['date_of_birth']) && ! array_key_exists('age', $data)) {
+            $data['age'] = Carbon::parse($data['date_of_birth'])->age;
+        }
+
         $patient->update($data);
 
         return $patient->fresh();
